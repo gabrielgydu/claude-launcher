@@ -47,6 +47,13 @@
     <section class="field prompt-field" id="promptField" data-dictation="idle">
       <div id="promptBox" class="prompt-box">
         <textarea id="prompt" rows="3" placeholder="Initial prompt (optional) — e.g. review the diff and propose fixes"></textarea>
+        <!-- Stop & send: shown only while recording. Stops like the mic does, then
+             launches the first mode once the transcript is in the prompt. -->
+        <button id="sendBtn" class="send-btn" type="button" aria-label="Stop and start the session">
+          <svg class="send-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M8.5 5.5v13l10-6.5z" />
+          </svg>
+        </button>
         <!-- Hidden until /api/config reports transcription is available. -->
         <button id="micBtn" class="mic-btn" type="button" aria-label="Dictate prompt" aria-pressed="false" hidden>
           <svg class="mic-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">

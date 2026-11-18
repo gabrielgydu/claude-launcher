@@ -402,9 +402,27 @@ const dict = {
   pollDeadline: 0,
   pollErrors: 0,
   failToast: 0, // toastSeq of the last dictation error, which a new recording makes stale
+  // Mode id to launch the moment this attempt's transcript lands (stop & send).
+  // In memory only: after a reload the directory, name and model it was meant
+  // with are gone, so a resumed job only inserts. Any failure, Cancel or discard
+  // clears it, so a launch only ever follows straight from the tap that asked.
+  launchAfter: null,
 };
 
 const STATUS_TEXT = { starting: 'Starting microphone…', recording: 'Recording', transcribing: 'Transcribing…' };
+
+// Stop & send launches the first mode in config.json (Claude in the shipped one).
+function sendMode() {
+  return state.modes[0] || null;
+}
+
+function phaseStatus(phase) {
+  if (phase === 'transcribing' && dict.launchAfter) {
+    const m = state.modes.find((x) => x.id === dict.launchAfter);
+    return `Transcribing, then starting ${m ? m.label : 'the session'}…`;
+  }
+  return STATUS_TEXT[phase] || '';
+}
 // The same button ends an attempt, or in 'failed' drops the dictation kept there.
 const CANCEL_TEXT = { failed: 'Discard' };
 
@@ -421,7 +439,7 @@ function setPhase(phase, status) {
   // pressed" while recording, and pressing it again stops.
   $('micBtn').setAttribute('aria-pressed', phase === 'recording' ? 'true' : 'false');
   $('dictateBar').hidden = phase === 'idle';
-  $('dictateStatus').textContent = status || STATUS_TEXT[phase] || '';
+  $('dictateStatus').textContent = status || phaseStatus(phase);
   $('dictateCancel').textContent = CANCEL_TEXT[phase] || 'Cancel';
   if (phase !== 'recording') $('dictateElapsed').textContent = '0:00';
   syncControls();
@@ -616,13 +634,17 @@ async function stopCapture(discard) {
   return new Blob(chunks, { type });
 }
 
-async function finishRecording() {
+// `launchMode` is set only by the stop & send button; every other stop (the mic,
+// the length limit, a dead microphone) just transcribes.
+async function finishRecording(launchMode = null) {
   if (dict.phase !== 'recording') return;
   const gen = dict.gen;
+  dict.launchAfter = launchMode;
   setPhase('transcribing'); // spinner at once; the recorder flush can take a moment
   const blob = await stopCapture(false);
   if (gen !== dict.gen) return;
   if (!blob || !blob.size) {
+    dict.launchAfter = null;
     setPhase('idle');
     toast('Nothing was recorded — the microphone produced no audio.', 'err');
     return;
@@ -634,8 +656,10 @@ async function finishRecording() {
 // While recording, Cancel discards the clip. While transcribing it only stops the
 // waiting: launch is free again at once, and the clip (or the job still running
 // on the PC) stays in the bar for Retry, so a stuck upload or a slow transcript
-// never costs a dictated paragraph. In 'failed' the button is Discard.
+// never costs a dictated paragraph. In 'failed' the button is Discard. A stop &
+// send is called off too: Retry afterwards only inserts.
 function cancelDictation() {
+  dict.launchAfter = null;
   if (dict.phase === 'recording' || dict.phase === 'starting') {
     dict.gen++; // a pending getUserMedia or late chunk now knows it is stale
     stopCapture(true); // the discard path never awaits, so teardown is done on return
@@ -870,11 +894,13 @@ async function pollJob() {
     const text = String(job.text || '').trim();
     const atEnd = dict.appendOnly;
     const resumedFrom = dict.resumedFrom;
+    const launchMode = dict.launchAfter;
     dict.blob = null;
     dict.jobId = null;
     dict.resumedFrom = 0;
-    setPhase('idle');
-    if (!text) toast('No speech detected.');
+    dict.launchAfter = null;
+    setPhase('idle'); // before launch(): it refuses while dictation is busy
+    if (!text) toast(launchMode ? 'No speech detected — nothing was started.' : 'No speech detected.');
     else {
       insertTranscript(text, atEnd);
       // Text from a previous page life appears with nothing on screen having
@@ -883,6 +909,9 @@ async function pollJob() {
         const mins = Math.round((Date.now() - resumedFrom) / 60000);
         toast(`Added a dictation${mins >= 1 ? ` from ${mins} min ago` : ''} at the end of the prompt.`, 'ok');
       }
+      // The prompt as it now stands, typed text included. A failed launch leaves
+      // it there, so the dictation is never lost to one.
+      if (launchMode) launch(launchMode);
     }
     return;
   }
@@ -908,6 +937,7 @@ async function pollJob() {
 // null when a retry could only fail the same way. The pending id is kept for
 // 'poll' so a reload resumes too.
 function dictationFailed(message, retry) {
+  dict.launchAfter = null; // Retry only inserts; launching is left to a tap
   clearTimeout(dict.pollTimer);
   dict.pollTimer = null;
   if (retry !== 'poll') dict.jobId = null;
@@ -945,6 +975,7 @@ function discardDictation() {
   dict.blob = null;
   dict.jobId = null;
   dict.retryKind = null;
+  dict.launchAfter = null;
   store.remove(PENDING_KEY);
   if (dict.phase === 'failed') setPhase('idle');
 }
@@ -982,6 +1013,12 @@ function initDictation(cfg) {
   if (t && !t.enabled && t.reason) console.info('Dictation unavailable:', t.reason);
   $('micBtn').hidden = !dict.enabled;
   $('promptBox').classList.toggle('has-mic', dict.enabled);
+  const send = $('sendBtn'); // missing from HTML cached before stop & send
+  if (send) {
+    const m = sendMode();
+    send.hidden = !m;
+    if (m) send.setAttribute('aria-label', `Stop and start ${m.label}`);
+  }
   resumePendingDictation();
 }
 
@@ -1003,6 +1040,13 @@ async function init() {
       if (dict.phase === 'idle' || dict.phase === 'failed') startDictation();
       else if (dict.phase === 'recording') finishRecording();
     });
+    const send = $('sendBtn');
+    if (send) {
+      send.addEventListener('click', () => {
+        const m = sendMode();
+        if (dict.phase === 'recording' && m) finishRecording(m.id);
+      });
+    }
     $('dictateCancel').addEventListener('click', cancelDictation);
     const retry = $('dictateRetry'); // missing from the first dictation release's HTML
     if (retry) retry.addEventListener('click', retryDictation);

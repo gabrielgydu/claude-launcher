@@ -273,6 +273,26 @@ button:active { transform: scale(0.98); }
   100% { opacity: 0;   transform: scale(1.3); }
 }
 
+/* Stop & send sits left of the stop button while recording, and nowhere else.
+   The 12px gap keeps it clear of the stop button's pulse ring. */
+.send-btn { display: none; }
+.prompt-field[data-dictation="recording"] .send-btn {
+  position: absolute;
+  right: 66px;
+  bottom: 8px;
+  width: 46px;
+  height: 46px;
+  padding: 0;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  color: #1b1714;
+}
+.send-icon { width: 22px; height: 22px; fill: currentColor; }
+/* Two buttons in the corner now: widen the text's reserved column to match. */
+.prompt-field[data-dictation="recording"] .prompt-box.has-mic textarea { padding-right: 120px; }
+
 /* Starting / transcribing: the mic is disabled and shows a spinner instead. The
    spinner is the state, so it stays at full strength rather than dimmed. */
 .prompt-field[data-dictation="starting"] .mic-icon,

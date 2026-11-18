@@ -8,8 +8,9 @@
 // this covers the page's plumbing; test/transcribe.test.mjs covers iOS-shaped
 // uploads on the server side.
 //
-// The launch buttons are never clicked, and /api/launch is aborted at the network
-// layer as well: a launch would start a real tmux + claude session.
+// The launch buttons are never clicked, and /api/launch never reaches the server:
+// a launch would start a real tmux + claude session. It is aborted at the network
+// layer, except in (l), where stop & send's launch is answered by a page route.
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -135,6 +136,13 @@ try {
     await waitPhase('recording');
     await page.waitForTimeout(ms);
     await page.click('#micBtn');
+  };
+  // The same, stopped with stop & send instead.
+  const dictateAndSend = async (ms) => {
+    await page.click('#micBtn');
+    await waitPhase('recording');
+    await page.waitForTimeout(ms);
+    await page.click('#sendBtn');
   };
 
   // ---------- (a) record, stop, insert at the caret ----------
@@ -446,12 +454,112 @@ try {
   check('cancel leaves nothing to resume', (await phase()) === 'idle' && (await stored(PENDING_KEY)) === null);
   stub.release();
 
+  // ---------- (l) stop & send ----------
+  console.log('\n(l) stop & send: transcribe, then launch the first mode');
+  // Answered here, never by the server: a real launch starts tmux + claude. A page
+  // route wins over the context's abort-everything one, which stays as the net.
+  const launches = [];
+  const launchReply = { ok: true, session: 'stub-session', dir: '~', mode: 'normal', label: 'Claude', model: 'opus' };
+  await page.route('**/api/launch', (route) => {
+    launches.push(route.request().postDataJSON());
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(launchReply) });
+  });
+  check('stop & send hidden when not recording', !(await page.isVisible('#sendBtn')));
+  check('stop & send names the mode it starts', (await page.getAttribute('#sendBtn', 'aria-label')) === 'Stop and start Claude');
+  await page.fill('#prompt', 'Look at');
+  await page.click('#micBtn');
+  await waitPhase('recording');
+  check('stop & send shown next to stop while recording', await page.isVisible('#sendBtn'));
+  for (const [w, h] of [[390, 844], [320, 568]]) {
+    await page.setViewportSize({ width: w, height: h });
+    check(`at ${w}x${h} stop & send and stop are both tappable, apart, inside the prompt box`, await page.evaluate(() => {
+      const box = document.getElementById('promptBox').getBoundingClientRect();
+      const [s, m] = ['sendBtn', 'micBtn'].map((id) => document.getElementById(id));
+      const [rs, rm] = [s, m].map((b) => b.getBoundingClientRect());
+      const hit = (b, r) => b.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+      const inside = (r) => r.left >= box.left && r.right <= box.right && r.top >= box.top && r.bottom <= box.bottom;
+      return rs.right + 8 <= rm.left && inside(rs) && inside(rm) && hit(s, rs) && hit(m, rm);
+    }));
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  check('the text column clears both buttons', await page.evaluate(() => {
+    const ta = document.getElementById('prompt');
+    const r = ta.getBoundingClientRect();
+    const textRight = r.right - parseFloat(getComputedStyle(ta).paddingRight);
+    return textRight <= document.getElementById('sendBtn').getBoundingClientRect().left;
+  }));
+  await page.waitForTimeout(1500);
+  await page.click('#sendBtn');
+  await waitPhase('transcribing', 5000);
+  check('status says a launch follows', /then starting Claude/.test(await page.textContent('#dictateStatus')),
+    JSON.stringify(await page.textContent('#dictateStatus')));
+  check('launch buttons disabled while it transcribes', await launchDisabled());
+  check('nothing launched before the transcript lands', launches.length === 0);
+  await waitPhase('idle');
+  check('launched once the transcript landed', await waitFor(() => launches.length === 1, { timeout: 5000 }), `${launches.length} launches`);
+  const sent = launches[0] || {};
+  check('launch carried the prompt with the transcript in it, in the first mode',
+    sent.prompt === `Look at ${STUB_TEXT}` && sent.mode === 'normal' && sent.model === 'opus', JSON.stringify(sent));
+  check('started toast shown, prompt cleared after the launch',
+    /Started/.test(await toastText()) && (await value()) === '' && (await stored(DRAFT_KEY)) === null);
+  check('launch buttons enabled again', await waitFor(launchEnabled, { timeout: 3000 }));
+
+  console.log('\n(l2) stop & send that does not get as far as a launch');
+  // A failed transcription keeps the clip for Retry, and Retry only inserts.
+  stub.outcomes.push({ exit: 4, message: 'the audio could not be decoded' });
+  await dictateAndSend(1500);
+  await waitPhase('failed');
+  await page.click('#dictateRetry');
+  await waitPhase('transcribing', 5000);
+  check('Retry after a failed stop & send says nothing about starting',
+    !/starting/.test(await page.textContent('#dictateStatus')));
+  await waitPhase('idle');
+  check('failed stop & send: Retry inserts and launches nothing',
+    (await value()) === STUB_TEXT && launches.length === 1, `${JSON.stringify(await value())}, ${launches.length} launches`);
+  // Cancel while it transcribes calls the launch off; Retry waits on the same job.
+  stub.outcomes.push({ hold: true });
+  const heldL = stub.calls.length;
+  await dictateAndSend(1500);
+  await waitPhase('transcribing', 5000);
+  await waitFor(() => stub.calls.length === heldL + 1, { timeout: 10000 });
+  await page.click('#dictateCancel');
+  check('Cancel during stop & send keeps the job for Retry', (await phase()) === 'failed');
+  await page.click('#dictateRetry');
+  stub.release();
+  await waitPhase('idle');
+  check('cancelled stop & send: its text lands, nothing launched',
+    (await value()) === `${STUB_TEXT} ${STUB_TEXT}` && launches.length === 1, `${JSON.stringify(await value())}, ${launches.length} launches`);
+  // Nothing heard: no session with a prompt nobody said.
+  await page.fill('#prompt', '');
+  stub.outcomes.push({ text: '' });
+  await dictateAndSend(1500);
+  await waitPhase('idle');
+  check('no speech: nothing started, and the toast says so',
+    /nothing was started/.test(await toastText()) && launches.length === 1, JSON.stringify(await toastText()));
+  // The launch itself fails: the dictated prompt must still be there. Scripted in
+  // the page, not routed: a real 500 logs a console error.
+  await page.fill('#prompt', 'Then');
+  await scriptNextFetch('/api/launch', { status: 500, body: { error: 'failed to create tmux session: boom' } });
+  await dictateAndSend(1500);
+  await waitPhase('idle');
+  check('launch fails: error shown, dictated prompt kept',
+    await waitFor(async () => /boom/.test(await toastText()), { timeout: 5000 }) && (await value()) === `Then ${STUB_TEXT}`,
+    `${JSON.stringify(await toastText())} ${JSON.stringify(await value())}`);
+  check('launch buttons usable after the failed launch', await waitFor(launchEnabled, { timeout: 3000 }));
+  // A plain stop never launches (also covered by "/api/launch never called").
+  await dictate(1500);
+  await waitPhase('idle');
+  check('plain stop: inserted, not launched', (await value()) === `Then ${STUB_TEXT} ${STUB_TEXT}` && launches.length === 1);
+  await page.unroute('**/api/launch');
+
   // ---------- (k) an old cached index.html next to this app.js ----------
   console.log('\n(k) old HTML with the new script still launches');
   const html = await (await fetch(BASE + '/index.html')).text();
+  const noSend = html.replace(/<button id="sendBtn"[\s\S]*?<\/button>/, '');
   const variants = {
-    'pre-dictation HTML': html.replace(/<button id="micBtn"[\s\S]*?<\/button>/, '').replace(/<div id="dictateBar"[\s\S]*?<\/div>/, ''),
-    'first dictation release (no Retry button)': html.replace(/<button id="dictateRetry"[\s\S]*?<\/button>/, ''),
+    'pre-dictation HTML': noSend.replace(/<button id="micBtn"[\s\S]*?<\/button>/, '').replace(/<div id="dictateBar"[\s\S]*?<\/div>/, ''),
+    'first dictation release (no Retry button)': noSend.replace(/<button id="dictateRetry"[\s\S]*?<\/button>/, ''),
+    'before stop & send (no send button)': noSend,
   };
   for (const [label, body] of Object.entries(variants)) {
     // Service workers blocked: a route can't see what a worker fetches.

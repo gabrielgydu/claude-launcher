@@ -8,6 +8,8 @@ The session is created here; you attach to it from the **Claude app** (Remote Co
 
 The initial prompt can also be dictated: tap the mic, speak, and the text is transcribed on this machine and dropped into the prompt for you to edit or launch.
 
+Or stop with **▶** instead, and the session starts by itself as soon as the text is in.
+
 ## How it works
 
 ```
@@ -56,6 +58,18 @@ All directory access is restricted to `allowedRoots` in `config.json` (default `
 Tap the mic in the prompt box, speak, tap it again.
 
 The words land in the prompt at the cursor (at the end if you never placed one), with a space added where they meet other words; edit them or launch straight away.
+
+While you record, a second button sits next to the stop button: **▶** (stop & send) stops the same way, then launches the first mode in `config.json` (**Claude** in the shipped one) once the transcript is in the prompt.
+
+The launch uses the prompt as it stands then, typed text included, and whatever directory, model and name are selected at that moment.
+
+Stop & send only launches straight from that tap.
+
+No speech detected, a failed transcription, or **Cancel** while it transcribes means no launch; **Retry** after either only inserts the text.
+
+A reload mid-transcription also forgets it, because the directory and model it was meant with are gone; the resumed text is only appended.
+
+If the launch itself fails, the dictated prompt stays where it is.
 
 The language is identified per clip, guided by stt's language hints (Portuguese, English and German by default), so you can switch between them freely.
 
