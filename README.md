@@ -263,6 +263,12 @@ A tmux server started before this change may still sit in the service's cgroup.
 
 Check with `systemctl --user status claude-launcher`: the `CGroup:` tree must list only `node … server.mjs`.
 
+Each launch also copies `DISPLAY`, `XAUTHORITY` and `WAYLAND_DISPLAY` from the systemd user manager (`systemctl --user show-environment`) into the new session, so Claude Code can open links in the browser.
+
+The service starts a few seconds before X, so it never has these itself, and tmux would leave them out of a session whose client lacks them.
+
+It needs the graphical session to export them to the manager, which `~/.xprofile` does with `dbus-update-activation-environment --systemd DISPLAY XAUTHORITY`.
+
 ## Security model
 
 - The server binds `127.0.0.1`.
@@ -305,10 +311,12 @@ Check with `systemctl --user status claude-launcher`: the `CGroup:` tree must li
 ```bash
 node --test test/transcribe.test.mjs   # the dictation API (about 20 s)
 node test/browser.mjs                  # the PWA in headless Chromium with a fake microphone (about 45 s)
-node --test test/systemd-scope.test.mjs  # a service stop leaves the tmux server alive (under 1 s)
+node --test test/systemd-scope.test.mjs  # a service stop leaves the tmux server alive; sessions get DISPLAY (about 1 s)
 ```
 
 `systemd-scope.test.mjs` runs `server.mjs` as a throwaway transient user service with its own tmux socket dir (`TMUX_TMPDIR`) and a fake `claude` on `PATH`, launches one session, stops the service and checks the tmux server survived.
+
+A second test runs the unit without `DISPLAY` and checks that the fake `claude` still starts with the manager's `DISPLAY`; it skips itself when the manager has none.
 
 It never talks to your tmux server, and it skips itself without a systemd user manager or `tmux`.
 

@@ -1,13 +1,15 @@
-// Restarting the service must not take tmux down with it.
-//
-// The first `tmux new-session` after boot forks the tmux server, and without the
-// transient scope in server.mjs that server is born inside claude-launcher.service's
-// cgroup — where `systemctl --user restart claude-launcher` (KillMode=control-group)
-// kills it, and every session on it.
-//
-// This runs server.mjs the way install.sh does, as a systemd user service, but as a
+// server.mjs run the way install.sh runs it, as a systemd user service, but as a
 // throwaway transient unit with its own tmux socket dir (TMUX_TMPDIR) and a fake
-// `claude` on PATH. It never touches the user's tmux server or the live service.
+// `claude` on PATH. Nothing here touches the user's tmux server or the live service.
+//
+// Restarting the service must not take tmux down with it. The first `tmux
+// new-session` after boot forks the tmux server, and without the transient scope in
+// server.mjs that server is born inside claude-launcher.service's cgroup — where
+// `systemctl --user restart claude-launcher` (KillMode=control-group) kills it, and
+// every session on it.
+//
+// A launched claude must also get the graphical session's DISPLAY, which the service
+// itself lacks (it starts before X exports it), or Claude Code cannot open links.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -33,9 +35,11 @@ async function userSystemd() {
 }
 const skip = await userSystemd();
 
-test('a tmux server the service starts survives `systemctl --user stop`', { skip }, async (t) => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'claude-launcher-scope-test-'));
-  const unit = `claude-launcher-scope-test-${process.pid}`;
+// Starts server.mjs as transient unit `claude-launcher-<label>-test-<pid>` (extra unit
+// properties in `props`) and launches one session through it.
+async function launchUnderService(t, label, props = []) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), `claude-launcher-${label}-test-`));
+  const unit = `claude-launcher-${label}-test-${process.pid}`;
   // The test itself may run inside the user's tmux: $TMUX would point every tmux
   // call below at the real server, so it is dropped and the socket dir replaced.
   const { TMUX: _real, ...env } = process.env;
@@ -52,7 +56,10 @@ test('a tmux server the service starts survives `systemctl --user stop`', { skip
   await mkdir(tmuxEnv.TMUX_TMPDIR, { mode: 0o700 });
   const bin = path.join(dir, 'bin');
   await mkdir(bin);
-  await writeFile(path.join(bin, 'claude'), '#!/bin/sh\nexec sleep 600\n');
+  // The fake claude records the DISPLAY it was started with, then idles like the real one.
+  const displayFile = path.join(dir, 'claude-display');
+  await writeFile(path.join(bin, 'claude'),
+    `#!/bin/sh\nprintf '%s' "\${DISPLAY-<unset>}" > '${displayFile}'\nexec sleep 600\n`);
   await chmod(path.join(bin, 'claude'), 0o755);
   const work = path.join(dir, 'work');
   await mkdir(work);
@@ -63,7 +70,8 @@ test('a tmux server the service starts survives `systemctl --user stop`', { skip
   const port = await freePort();
   await execFileP('systemd-run', [
     '--user', '--unit', unit, '--collect', '--quiet',
-    '-p', 'KillMode=control-group', // the default, spelled out: it is what the test is about
+    '-p', 'KillMode=control-group', // the default, spelled out: the scope test is about it
+    ...props.flatMap((p) => ['-p', p]),
     '-E', `PORT=${port}`,
     '-E', `CLAUDE_LAUNCHER_CONFIG=${configPath}`,
     '-E', `TMUX_TMPDIR=${tmuxEnv.TMUX_TMPDIR}`,
@@ -78,10 +86,15 @@ test('a tmux server the service starts survives `systemctl --user stop`', { skip
   const r = await fetch(base + '/api/launch', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ dir: work, name: 'scope-test', mode: 'normal' }),
+    body: JSON.stringify({ dir: work, name: `${label}-test`, mode: 'normal' }),
   });
   const launched = await r.json();
   assert.equal(r.status, 200, JSON.stringify(launched));
+  return { unit, tmux, launched, displayFile };
+}
+
+test('a tmux server the service starts survives `systemctl --user stop`', { skip }, async (t) => {
+  const { unit, tmux, launched } = await launchUnderService(t, 'scope');
 
   const pid = Number((await tmux('display-message', '-p', '#{pid}')).stdout.trim());
   assert.ok(pid > 0, 'no tmux server on the isolated socket');
@@ -96,4 +109,18 @@ test('a tmux server the service starts survives `systemctl --user stop`', { skip
   try { process.kill(pid, 0); } catch { alive = false; }
   assert.ok(alive, 'stopping the service killed the tmux server');
   await tmux('has-session', '-t', '=' + launched.session); // throws if the session died
+});
+
+// Read-only: the test compares against the manager's DISPLAY and never sets it.
+const managerDisplay = skip ? undefined : await execFileP('systemctl', ['--user', 'show-environment'])
+  .then(({ stdout }) => stdout.match(/^DISPLAY=(.+)$/m)?.[1], () => undefined);
+
+test('a launched claude gets the session DISPLAY although the service has none', {
+  skip: skip || (!managerDisplay && 'no DISPLAY in the systemd user manager'),
+}, async (t) => {
+  const { displayFile } = await launchUnderService(t, 'display',
+    ['UnsetEnvironment=DISPLAY XAUTHORITY WAYLAND_DISPLAY']);
+  const seen = await waitFor(() => readFile(displayFile, 'utf8').then((s) => s, () => ''), { timeout: 5000 });
+  assert.ok(seen, 'the fake claude never ran');
+  assert.equal(seen, managerDisplay);
 });

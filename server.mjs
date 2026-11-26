@@ -114,11 +114,35 @@ function useScope() {
     });
   return scopeProbe;
 }
+// Claude Code opens links (Ctrl+click, /login) through $BROWSER, which needs the X or
+// Wayland display. The service starts at login, a few seconds before X exports DISPLAY
+// to the systemd user manager (~/.xprofile does that), so this process never has it.
+// tmux then drops these update-environment variables from the new session because the
+// client lacks them, even when the tmux server has them. So read them from the manager
+// at every launch, which also picks up a restarted X.
+const DISPLAY_VARS = ['DISPLAY', 'XAUTHORITY', 'WAYLAND_DISPLAY'];
+async function displayEnv() {
+  try {
+    const { stdout } = await execFileP('systemctl', ['--user', 'show-environment'], { timeout: 2000 });
+    const env = {};
+    for (const line of stdout.split('\n')) {
+      const i = line.indexOf('=');
+      const key = line.slice(0, i), value = line.slice(i + 1);
+      // A value that needs quoting is printed as $'…'; a display name or path never does.
+      if (i > 0 && DISPLAY_VARS.includes(key) && value && !value.startsWith("$'")) env[key] = value;
+    }
+    return env;
+  } catch (e) {
+    console.error(`[tmux] cannot read the display from the systemd user manager: ${e.message}`);
+    return {};
+  }
+}
 async function tmuxNewSession(args) {
+  const opts = { ...TMUX_OPTS, env: { ...process.env, ...(await displayEnv()) } };
   if (await useScope()) {
-    await execFileP('systemd-run', ['--user', '--scope', '--quiet', '--collect', '--', 'tmux', 'new-session', ...args], TMUX_OPTS);
+    await execFileP('systemd-run', ['--user', '--scope', '--quiet', '--collect', '--', 'tmux', 'new-session', ...args], opts);
   } else {
-    await execFileP('tmux', ['new-session', ...args], TMUX_OPTS);
+    await execFileP('tmux', ['new-session', ...args], opts);
   }
 }
 async function listSessions() {
