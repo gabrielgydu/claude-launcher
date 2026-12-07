@@ -17,9 +17,18 @@
 <body>
   <main class="app">
     <header class="top">
-      <h1>Claude Launcher</h1>
+      <div class="brand">
+        <!-- Shown when config.json has modes for more than one agent (Claude,
+             OpenCode), as the first word of the title in place of "Claude": picks
+             which agent's launch buttons show, whether the model row applies, and
+             the theme (OpenCode's is black, white and gray). -->
+        <div id="agentField" class="agent-toggle" hidden>
+          <div id="agentSelect" class="segmented" role="group" aria-label="Agent"></div>
+        </div>
+        <h1><span class="title-agent">Claude </span>Launcher</h1>
+      </div>
       <button id="sessionsBtn" class="ghost" title="Running sessions">
-        <span id="sessionsCount" class="count">0</span> sessions
+        <span id="sessionsCount" class="count">0</span><span class="sessions-word"> sessions</span>
       </button>
     </header>
 
@@ -75,16 +84,8 @@
       </div>
     </section>
 
-    <!-- One row for what runs: the agent, shown when config.json has modes for more
-         than one (Claude, OpenCode), and the model, for an agent that takes one.
-         Wraps to two rows only where the screen is too narrow for both. -->
-    <section class="field pickers">
-      <div id="agentField" class="picker" hidden>
-        <div id="agentSelect" class="segmented" role="group" aria-label="Agent"></div>
-      </div>
-      <div id="modelField" class="picker" hidden>
-        <div id="modelSelect" class="segmented"></div>
-      </div>
+    <section class="field" id="modelField" hidden>
+      <div id="modelSelect" class="segmented"></div>
     </section>
 
     <section class="launch">

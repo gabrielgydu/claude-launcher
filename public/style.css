@@ -11,9 +11,32 @@
   --ultra-2: #9a63c9;
   --oc: #ece6de;
   --oc-2: #c3b9ae;
+  --on-accent: #1b1714; /* text on an accent fill */
+  --dim: #6f655b;
+  --chrome: #1b1714; /* the browser's status bar (meta theme-color, set by app.js) */
   --ok: #6cc28f;
   --rec: #e5534b;
   --radius: 16px;
+}
+
+/* OpenCode's theme, on while the agent toggle says OpenCode (app.js sets
+   data-agent): black, white and gray. Only the recording red stays, so a live
+   microphone can't be mistaken for an idle one. */
+:root[data-agent="opencode"] {
+  --bg: #000000;
+  --surface: #111111;
+  --surface-2: #1b1b1b;
+  --line: #2e2e2e;
+  --text: #f2f2f2;
+  --muted: #9b9b9b;
+  --accent: #f2f2f2;
+  --accent-2: #a6a6a6;
+  --oc: #ffffff;
+  --oc-2: #bdbdbd;
+  --on-accent: #000000;
+  --dim: #6b6b6b;
+  --chrome: #000000;
+  --ok: #d9d9d9;
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -54,9 +77,24 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding-top: 8px;
 }
-.top h1 { font-size: 22px; font-weight: 700; margin: 0; letter-spacing: -0.02em; }
+/* A font wider than measured truncates the title rather than run it under the
+   sessions button. */
+.top h1 { font-size: 22px; font-weight: 700; margin: 0; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.top #sessionsBtn { flex: none; padding: 10px 11px; }
+/* The pill is the title's first word: "Claude" goes while it shows. */
+.brand:has(> #agentField:not([hidden])) .title-agent { display: none; }
+.agent-toggle { flex: none; }
+.agent-toggle .segmented { padding: 3px; gap: 2px; border-radius: 999px; }
+.agent-toggle .segmented button { padding: 6px 8px; font-size: 13px; border-radius: 999px; white-space: nowrap; }
+/* Pill, title and "17 sessions" need about 335 px: narrower, the count alone. */
+@media (max-width: 374px) {
+  .sessions-word { display: none; }
+  .top h1 { font-size: 20px; }
+}
 
 .field { display: flex; flex-direction: column; gap: 10px; }
 
@@ -81,7 +119,7 @@ html, body {
   font-size: 14px;
   font-weight: 500;
 }
-.chip.active { background: var(--accent); border-color: var(--accent); color: #1b1714; font-weight: 600; }
+.chip.active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
 
 .search-wrap { position: relative; }
 .search-row { display: flex; gap: 8px; }
@@ -103,18 +141,8 @@ html, body {
   font-weight: 600;
   font-size: 15px;
 }
-.segmented button.active { background: var(--accent); color: #1b1714; }
+.segmented button.active { background: var(--accent); color: var(--on-accent); }
 
-/* Agent and model side by side: each control takes its natural width plus a share
-   of what is left, and the row wraps instead of squeezing a label. */
-.pickers { flex-direction: row; flex-wrap: wrap; gap: 8px; }
-.pickers:not(:has(> :not([hidden]))) { display: none; }
-.picker { flex: 1 1 auto; }
-.pickers .segmented button { padding: 12px 10px; white-space: nowrap; }
-/* Still one row on a 320 px screen (iPhone SE 1st gen). */
-@media (max-width: 359px) {
-  .pickers .segmented button { padding: 12px 4px; font-size: 14px; }
-}
 
 input, textarea {
   width: 100%;
@@ -167,7 +195,7 @@ button:active { transform: scale(0.98); }
   align-items: center;
   gap: 10px;
 }
-.results li .src { font-family: -apple-system, sans-serif; font-size: 11px; color: #6f655b; margin-left: auto; text-transform: uppercase; letter-spacing: 0.05em; }
+.results li .src { font-family: -apple-system, sans-serif; font-size: 11px; color: var(--dim); margin-left: auto; text-transform: uppercase; letter-spacing: 0.05em; }
 .results li .src.frecent { color: var(--accent); }
 
 .launch { margin-top: auto; }
@@ -185,7 +213,7 @@ button:active { transform: scale(0.98); }
   border-radius: var(--radius);
   font-weight: 700;
   font-size: 19px;
-  color: #1b1714;
+  color: var(--on-accent);
 }
 .mode-btn small { font-weight: 500; font-size: 13px; opacity: 0.8; }
 .mode-btn[data-mode="normal"] { background: linear-gradient(135deg, var(--accent), var(--accent-2)); }
@@ -217,7 +245,7 @@ button:active { transform: scale(0.98); }
 .browse-list li .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
 .browse-list li .dot.on { background: var(--ok); }
 .wide { width: 100%; }
-.primary { background: var(--accent); color: #1b1714; font-weight: 700; padding: 16px; }
+.primary { background: var(--accent); color: var(--on-accent); font-weight: 700; padding: 16px; }
 
 .toast {
   position: fixed;
@@ -301,7 +329,7 @@ button:active { transform: scale(0.98); }
   display: grid;
   place-items: center;
   background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  color: #1b1714;
+  color: var(--on-accent);
 }
 .send-icon { width: 22px; height: 22px; fill: currentColor; }
 /* Two buttons in the corner now: widen the text's reserved column to match. */
@@ -383,7 +411,7 @@ button:active { transform: scale(0.98); }
   min-height: 44px;
   padding: 10px 16px;
   background: var(--accent);
-  color: #1b1714;
+  color: var(--on-accent);
   font-size: 14px;
   font-weight: 700;
 }

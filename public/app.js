@@ -272,6 +272,10 @@ function renderAgents() {
 
 function setAgent(id) {
   state.agent = id;
+  // The theme follows the agent (style.css): OpenCode's is black, white and gray.
+  document.documentElement.dataset.agent = id || 'claude';
+  const chrome = document.querySelector('meta[name="theme-color"]');
+  if (chrome) chrome.content = getComputedStyle(document.documentElement).getPropertyValue('--chrome').trim();
   document.querySelectorAll('#agentSelect button').forEach((b) => {
     const on = b.dataset.agent === id;
     b.classList.toggle('active', on);

@@ -564,10 +564,47 @@ try {
   check('toggle shown with Claude selected', (await page.isVisible('#agentField'))
     && JSON.stringify(await agentButtons()) === JSON.stringify([['Claude', true], ['OpenCode', false]]), JSON.stringify(await agentButtons()));
   check('Claude: its two modes and the model row', (await modeIds()) === 'normal,ultracode' && (await page.isVisible('#modelField')));
+  check('the toggle is the title\'s first word', (await page.innerText('.top h1')) === 'Launcher', JSON.stringify(await page.innerText('.top h1')));
+  // Toggle, title and sessions button on one line, apart, untruncated, on screen.
+  for (const [w, h] of [[430, 932], [390, 844], [375, 667], [320, 568]]) {
+    await page.setViewportSize({ width: w, height: h });
+    const fit = await page.evaluate(() => {
+      const [t, h1, s] = ['#agentField', '.top h1', '#sessionsBtn'].map((q) => document.querySelector(q));
+      const [rt, rh, rs] = [t, h1, s].map((e) => e.getBoundingClientRect());
+      const mid = (r) => r.top + r.height / 2;
+      return rt.left >= 0 && rt.right <= rh.left && rh.right <= rs.left && rs.right <= innerWidth
+        && h1.scrollWidth <= h1.clientWidth && Math.abs(mid(rt) - mid(rh)) < 6 && Math.abs(mid(rh) - mid(rs)) < 6;
+    });
+    check(`at ${w}x${h} toggle, title and sessions fit on one line`, fit);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  // Every colour on screen, gradients included, that is not a shade of gray.
+  const colourful = () => page.evaluate(() => {
+    const rgbs = (v) => [...String(v).matchAll(/rgba?\(([^)]+)\)/g)].map((m) => m[1].split(',').map(parseFloat));
+    const out = [];
+    for (const el of [document.body, ...document.querySelectorAll('body *')]) {
+      if (!el.getClientRects().length) continue; // not rendered
+      const cs = getComputedStyle(el);
+      for (const prop of ['color', 'backgroundColor', 'borderTopColor', 'backgroundImage']) {
+        for (const [r, g, b, a] of rgbs(cs[prop])) {
+          if (a !== 0 && Math.max(r, g, b) - Math.min(r, g, b) > 2) out.push(`${el.id || el.className || el.tagName}.${prop}`);
+        }
+      }
+    }
+    return out;
+  });
+  const themeColor = () => page.getAttribute('meta[name="theme-color"]', 'content');
+  check('Claude theme is in colour (the gray check can tell)', (await colourful()).length > 0);
   await page.click('#agentSelect button[data-agent="opencode"]');
   check('OpenCode: only its mode, no model row', (await modeIds()) === 'opencode' && !(await page.isVisible('#modelField')),
     await modeIds());
   check('OpenCode pressed in the toggle', (await page.getAttribute('#agentSelect button[data-agent="opencode"]', 'aria-pressed')) === 'true');
+  // Waited for: the mic button eases its colours over 0.2 s.
+  check('OpenCode theme: black background, only black, white and gray on screen',
+    (await page.evaluate(() => getComputedStyle(document.body).backgroundColor)) === 'rgb(0, 0, 0)'
+    && await waitFor(async () => (await colourful()).length === 0, { timeout: 2000 }),
+    JSON.stringify(await colourful()));
+  check('OpenCode theme: black status bar', (await themeColor()) === '#000000', await themeColor());
   check('stop & send names OpenCode', (await page.getAttribute('#sendBtn', 'aria-label')) === 'Stop and start OpenCode');
   await page.fill('#prompt', 'Fix the parser');
   const beforeM = launches.length;
@@ -592,6 +629,8 @@ try {
     (await modeIds()) === 'normal,ultracode' && (await page.isVisible('#modelField'))
     && (await page.getAttribute('#sendBtn', 'aria-label')) === 'Stop and start Claude');
   check('model choice kept across the switch', (await page.$eval('#modelSelect button.active', (b) => b.dataset.model)) === 'opus');
+  check('back on Claude: its theme and status bar', (await page.evaluate(() => document.documentElement.dataset.agent)) === 'claude'
+    && (await colourful()).length > 0 && (await themeColor()) === '#1b1714', await themeColor());
   await page.unroute('**/api/launch');
 
   // ---------- (k) an old cached index.html next to this app.js ----------
@@ -604,10 +643,10 @@ try {
     'pre-dictation HTML': [noSend.replace(/<button id="micBtn"[\s\S]*?<\/button>/, '').replace(/<div id="dictateBar"[\s\S]*?<\/div>/, ''), 2],
     'first dictation release (no Retry button)': [noSend.replace(/<button id="dictateRetry"[\s\S]*?<\/button>/, ''), 2],
     'before stop & send (no send button)': [noSend, 2],
-    'before agents (no toggle)': [noAgents, 3],
+    'before agents (no toggle)': [noAgents, 3, 'Claude Launcher'],
   };
   check('the no-toggle variant really lacks the toggle', html !== noAgents && !noAgents.includes('agentField'));
-  for (const [label, [body, buttons]] of Object.entries(variants)) {
+  for (const [label, [body, buttons, title = 'Launcher']] of Object.entries(variants)) {
     // Service workers blocked: a route can't see what a worker fetches.
     const ctx = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 390, height: 844 } });
     await ctx.route('**/api/launch', (route) => { launchCalls++; route.abort(); });
@@ -620,8 +659,10 @@ try {
     await p.waitForTimeout(300);
     const modes = await p.$$eval('.mode-btn', (bs) => bs.map((b) => !b.disabled));
     const errToast = await p.$eval('#toast', (t) => !t.classList.contains('hidden') && t.className.includes('err'));
-    check(`${label}: loads with working launch buttons, no errors`,
-      errs.length === 0 && modes.length === buttons && modes.every(Boolean) && !errToast, JSON.stringify({ errs, modes, errToast }));
+    const shownTitle = await p.innerText('.top h1');
+    check(`${label}: loads with working launch buttons, no errors, title "${title}"`,
+      errs.length === 0 && modes.length === buttons && modes.every(Boolean) && !errToast && shownTitle === title,
+      JSON.stringify({ errs, modes, errToast, shownTitle }));
     await ctx.close();
   }
 

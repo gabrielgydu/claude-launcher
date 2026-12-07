@@ -54,9 +54,17 @@ Under systemd the `tmux` call is wrapped in `systemd-run --user --scope` (see [M
 
 ## OpenCode
 
-With more than one agent in `config.json`, a **Claude | OpenCode** toggle sits next to the model picker.
+With more than one agent in `config.json`, a **Claude | OpenCode** toggle takes the place of "Claude" in the title: **[Claude | OpenCode] Launcher**.
 
 Choosing OpenCode hides the model picker and the Claude buttons and shows the **OpenCode** button; **â–¶** (stop & send) then starts OpenCode too.
+
+It also switches the app to OpenCode's theme: black, white and gray, with a black status bar.
+
+Only the recording red stays, so a live microphone is never mistaken for an idle one.
+
+The page always opens on the first agent (Claude).
+
+On a screen narrower than 375 px the sessions button shows only the count, so toggle, title and button keep to one line.
 
 - **Model:** opencode starts on the model you used last in it, and `alt+p` in the TUI switches.
 
@@ -421,7 +429,7 @@ It checks a failure kept in the bar (launch buttons usable and uncovered at 390Ã
 
 It checks a reload mid-transcription resuming the job 15 minutes on, one past 30 minutes reported as expired, Cancel freeing the page from a hung poll with Retry then waiting on the same job, a failed first poll after a long suspend not ending the dictation, a new recording dropping an old pending id, an old cached `index.html` still giving working launch buttons (every mode's, when it predates the agent toggle), and no console errors.
 
-It checks the agent toggle: Claude selected first with its modes and the model picker, OpenCode showing only its button without the picker, its launch sending no model and its toast pointing at `tmux attach`, stop & send starting OpenCode, and the switch back keeping the model choice.
+It checks the agent toggle: in the title in place of "Claude", toggle, title and sessions button on one line from 320 to 430 px, Claude selected first with its modes and the model picker, OpenCode showing only its button without the picker, every colour on screen a shade of gray under OpenCode (with a black status bar), its launch sending no model and its toast pointing at `tmux attach`, stop & send starting OpenCode, and the switch back restoring Claude's colours and keeping the model choice.
 
 Neither covers a real iPhone: Chromium never records AAC, so iOS recorder behaviour (chunk timing, a `stop` event that never fires) still needs a check on the phone.
 
