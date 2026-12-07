@@ -8,9 +8,9 @@
 // this covers the page's plumbing; test/transcribe.test.mjs covers iOS-shaped
 // uploads on the server side.
 //
-// The launch buttons are never clicked, and /api/launch never reaches the server:
-// a launch would start a real tmux + claude session. It is aborted at the network
-// layer, except in (l), where stop & send's launch is answered by a page route.
+// /api/launch never reaches the server: a launch would start a real tmux + claude
+// session. It is aborted at the network layer, except in (l) and (m), where the
+// launches of stop & send and of the OpenCode button are answered by a page route.
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -31,6 +31,7 @@ const { chromium } = await loadPlaywright();
 // What the stub "hears", padded to prove the page gets trimmed text.
 const STUB_TEXT = 'the null check in the parser and';
 const DRAFT_KEY = 'claude-launcher.draft';
+const OPENCODE_MODE = { id: 'opencode', agent: 'opencode', label: 'OpenCode', subtitle: 'last-used model', args: [] };
 const PENDING_KEY = 'claude-launcher.dictation';
 
 let passed = 0;
@@ -72,7 +73,7 @@ async function cleanup() {
 try {
   const clips = await makeClips(work, 'Please fix the failing upload test and then run the whole suite again.');
   stub = await startSttStub({ text: `  ${STUB_TEXT}  `, language: 'en' });
-  server = await startServer({ config: baseConfig(), env: stub.env });
+  server = await startServer({ config: { ...baseConfig(), modes: [...baseConfig().modes, OPENCODE_MODE] }, env: stub.env });
   const BASE = server.base;
 
   browser = await chromium.launch({
@@ -459,10 +460,14 @@ try {
   // Answered here, never by the server: a real launch starts tmux + claude. A page
   // route wins over the context's abort-everything one, which stays as the net.
   const launches = [];
-  const launchReply = { ok: true, session: 'stub-session', dir: '~', mode: 'normal', label: 'Claude', model: 'opus' };
+  // What the server answers for each agent.
+  const launchReply = (body) => (body.mode === 'opencode'
+    ? { ok: true, session: 'stub-oc', dir: '~', agent: 'opencode', mode: 'opencode', label: 'OpenCode', model: null, remoteControl: false }
+    : { ok: true, session: 'stub-session', dir: '~', agent: 'claude', mode: 'normal', label: 'Claude', model: 'opus', remoteControl: true });
   await page.route('**/api/launch', (route) => {
-    launches.push(route.request().postDataJSON());
-    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(launchReply) });
+    const body = route.request().postDataJSON();
+    launches.push(body);
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(launchReply(body)) });
   });
   check('stop & send hidden when not recording', !(await page.isVisible('#sendBtn')));
   check('stop & send names the mode it starts', (await page.getAttribute('#sendBtn', 'aria-label')) === 'Stop and start Claude');
@@ -500,8 +505,9 @@ try {
   const sent = launches[0] || {};
   check('launch carried the prompt with the transcript in it, in the first mode',
     sent.prompt === `Look at ${STUB_TEXT}` && sent.mode === 'normal' && sent.model === 'opus', JSON.stringify(sent));
-  check('started toast shown, prompt cleared after the launch',
-    /Started/.test(await toastText()) && (await value()) === '' && (await stored(DRAFT_KEY)) === null);
+  check('started toast points at the Claude app, prompt cleared after the launch',
+    /Started.*Claude app/.test(await toastText()) && (await value()) === '' && (await stored(DRAFT_KEY)) === null,
+    JSON.stringify(await toastText()));
   check('launch buttons enabled again', await waitFor(launchEnabled, { timeout: 3000 }));
 
   console.log('\n(l2) stop & send that does not get as far as a launch');
@@ -550,18 +556,58 @@ try {
   await dictate(1500);
   await waitPhase('idle');
   check('plain stop: inserted, not launched', (await value()) === `Then ${STUB_TEXT} ${STUB_TEXT}` && launches.length === 1);
+
+  // ---------- (m) the agent toggle ----------
+  console.log('\n(m) agent toggle: Claude | OpenCode');
+  const agentButtons = () => page.$$eval('#agentSelect button', (bs) => bs.map((b) => [b.textContent, b.classList.contains('active')]));
+  const modeIds = () => page.$$eval('.mode-btn', (bs) => bs.map((b) => b.dataset.mode).join(','));
+  check('toggle shown with Claude selected', (await page.isVisible('#agentField'))
+    && JSON.stringify(await agentButtons()) === JSON.stringify([['Claude', true], ['OpenCode', false]]), JSON.stringify(await agentButtons()));
+  check('Claude: its two modes and the model row', (await modeIds()) === 'normal,ultracode' && (await page.isVisible('#modelField')));
+  await page.click('#agentSelect button[data-agent="opencode"]');
+  check('OpenCode: only its mode, no model row', (await modeIds()) === 'opencode' && !(await page.isVisible('#modelField')),
+    await modeIds());
+  check('OpenCode pressed in the toggle', (await page.getAttribute('#agentSelect button[data-agent="opencode"]', 'aria-pressed')) === 'true');
+  check('stop & send names OpenCode', (await page.getAttribute('#sendBtn', 'aria-label')) === 'Stop and start OpenCode');
+  await page.fill('#prompt', 'Fix the parser');
+  const beforeM = launches.length;
+  await page.click('.mode-btn[data-mode="opencode"]');
+  check('OpenCode button launched once', await waitFor(() => launches.length === beforeM + 1, { timeout: 5000 }));
+  const sentM = launches[beforeM] || {};
+  check('its launch: mode opencode, the prompt, no model', sentM.mode === 'opencode' && sentM.prompt === 'Fix the parser'
+    && !('model' in sentM), JSON.stringify(sentM));
+  check('toast says how to attach, not the Claude app',
+    await waitFor(async () => /tmux attach -t stub-oc/.test(await toastText()), { timeout: 3000 }) && !/Claude app/.test(await toastText()),
+    JSON.stringify(await toastText()));
+  await waitFor(launchEnabled, { timeout: 3000 });
+  await dictateAndSend(1500);
+  await waitPhase('transcribing', 5000);
+  check('stop & send says OpenCode follows', /then starting OpenCode/.test(await page.textContent('#dictateStatus')),
+    JSON.stringify(await page.textContent('#dictateStatus')));
+  await waitPhase('idle');
+  check('stop & send launched OpenCode with the transcript', await waitFor(() => launches.length === beforeM + 2, { timeout: 5000 })
+    && launches[beforeM + 1].mode === 'opencode' && launches[beforeM + 1].prompt === STUB_TEXT, JSON.stringify(launches[beforeM + 1]));
+  await page.click('#agentSelect button[data-agent="claude"]');
+  check('back on Claude: its modes, the model row, stop & send names Claude',
+    (await modeIds()) === 'normal,ultracode' && (await page.isVisible('#modelField'))
+    && (await page.getAttribute('#sendBtn', 'aria-label')) === 'Stop and start Claude');
+  check('model choice kept across the switch', (await page.$eval('#modelSelect button.active', (b) => b.dataset.model)) === 'opus');
   await page.unroute('**/api/launch');
 
   // ---------- (k) an old cached index.html next to this app.js ----------
   console.log('\n(k) old HTML with the new script still launches');
   const html = await (await fetch(BASE + '/index.html')).text();
   const noSend = html.replace(/<button id="sendBtn"[\s\S]*?<\/button>/, '');
+  // Each with how many launch buttons it shows: without the toggle, every mode's.
+  const noAgents = html.replace(/<div id="agentField"[\s\S]*?<\/div>\s*<\/div>/, '');
   const variants = {
-    'pre-dictation HTML': noSend.replace(/<button id="micBtn"[\s\S]*?<\/button>/, '').replace(/<div id="dictateBar"[\s\S]*?<\/div>/, ''),
-    'first dictation release (no Retry button)': noSend.replace(/<button id="dictateRetry"[\s\S]*?<\/button>/, ''),
-    'before stop & send (no send button)': noSend,
+    'pre-dictation HTML': [noSend.replace(/<button id="micBtn"[\s\S]*?<\/button>/, '').replace(/<div id="dictateBar"[\s\S]*?<\/div>/, ''), 2],
+    'first dictation release (no Retry button)': [noSend.replace(/<button id="dictateRetry"[\s\S]*?<\/button>/, ''), 2],
+    'before stop & send (no send button)': [noSend, 2],
+    'before agents (no toggle)': [noAgents, 3],
   };
-  for (const [label, body] of Object.entries(variants)) {
+  check('the no-toggle variant really lacks the toggle', html !== noAgents && !noAgents.includes('agentField'));
+  for (const [label, [body, buttons]] of Object.entries(variants)) {
     // Service workers blocked: a route can't see what a worker fetches.
     const ctx = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 390, height: 844 } });
     await ctx.route('**/api/launch', (route) => { launchCalls++; route.abort(); });
@@ -575,7 +621,7 @@ try {
     const modes = await p.$$eval('.mode-btn', (bs) => bs.map((b) => !b.disabled));
     const errToast = await p.$eval('#toast', (t) => !t.classList.contains('hidden') && t.className.includes('err'));
     check(`${label}: loads with working launch buttons, no errors`,
-      errs.length === 0 && modes.length === 2 && modes.every(Boolean) && !errToast, JSON.stringify({ errs, modes, errToast }));
+      errs.length === 0 && modes.length === buttons && modes.every(Boolean) && !errToast, JSON.stringify({ errs, modes, errToast }));
     await ctx.close();
   }
 

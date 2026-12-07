@@ -1,10 +1,10 @@
 # Claude Launcher
 
-A tiny installable iOS PWA that creates `tmux` + Claude Code sessions on this machine from your phone.
+A tiny installable iOS PWA that creates `tmux` + Claude Code or OpenCode sessions on this machine from your phone.
 
-You pick a directory (favorites, frecency search, or browse), a model (**Opus** or **Fable**), optionally a name and an initial prompt, then tap **Claude** or **Ultracode**.
+You pick a directory (favorites, frecency search, or browse), an agent (**Claude** or **OpenCode**), for Claude a model (**Opus** or **Fable**), optionally a name and an initial prompt, then tap **Claude** or **Ultracode**, or **OpenCode**.
 
-The session is created here; you attach to it from the **Claude app** (Remote Control is already on by default in your settings).
+The session is created here; you attach to a Claude session from the **Claude app** (Remote Control is already on by default in your settings), and to an OpenCode session with `tmux attach` (see [OpenCode](#opencode)).
 
 The initial prompt can also be dictated: tap the mic, speak, and the text is transcribed on this machine and dropped into the prompt for you to edit or launch.
 
@@ -18,11 +18,11 @@ iPhone (Safari PWA)
    ▼
 https://<machine>.<tailnet>.ts.net/    ──► 127.0.0.1:8838  (node server.mjs)
                                               │
-                                              ├─ GET  /api/config    favorites + modes + dictation status
+                                              ├─ GET  /api/config    favorites + agents + modes + dictation status
                                               ├─ GET  /api/dirs?q=    zoxide (frecency) + fd (filesystem)
                                               ├─ GET  /api/browse     drill-down folder picker
                                               ├─ GET  /api/sessions   running tmux sessions
-                                              ├─ POST /api/launch     tmux new-session + claude
+                                              ├─ POST /api/launch     tmux new-session + claude or opencode
                                               ├─ POST /api/transcribe       dictated audio -> 202 { id }
                                               └─ GET  /api/transcribe/<id>  processing | done + text | error
                                                         │
@@ -30,13 +30,19 @@ https://<machine>.<tailnet>.ts.net/    ──► 127.0.0.1:8838  (node server.mj
                                               ffmpeg -> stt transcribe (Soniox by default)
 ```
 
-`POST /api/launch` runs, for the chosen directory:
+`POST /api/launch` runs, for the chosen directory, a Claude mode as:
 
 ```
 tmux new-session -d -s <name> -c <dir> 'claude [mode args] --model <model> --remote-control <name> ["$(cat <promptfile>)"]; exec $SHELL -i'
 ```
 
-`claude` is the pane's own command rather than keystrokes typed into a shell, so it can't race a shell still sourcing its rc; `exec $SHELL -i` leaves a normal shell in the pane when `claude` exits.
+and an OpenCode mode as:
+
+```
+tmux new-session -d -s <name> -c <dir> 'opencode [mode args] [--prompt "$(cat <promptfile>)"]; exec $SHELL -i'
+```
+
+The agent is the pane's own command rather than keystrokes typed into a shell, so it can't race a shell still sourcing its rc; `exec $SHELL -i` leaves a normal shell in the pane when the agent exits.
 
 Under systemd the `tmux` call is wrapped in `systemd-run --user --scope` (see [Manage](#manage)).
 
@@ -44,6 +50,28 @@ Under systemd the `tmux` call is wrapped in `systemd-run --user --scope` (see [M
 - **Ultracode** button adds `--settings {"ultracode":true}` (xhigh + dynamic workflow orchestration).
 - `--remote-control <name>` names the session so it shows up in the Claude app.
 - The initial prompt is written to a temp file and read with `$(cat …)`, so the typed command stays one line and is safe with any quotes/newlines.
+- Each session gets the tmux option `@claude-launcher-agent` (`claude` or `opencode`), which the sessions list shows next to the directory.
+
+## OpenCode
+
+With more than one agent in `config.json`, a **Claude | OpenCode** toggle sits next to the model picker.
+
+Choosing OpenCode hides the model picker and the Claude buttons and shows the **OpenCode** button; **▶** (stop & send) then starts OpenCode too.
+
+- **Model:** opencode starts on the model you used last in it, and `alt+p` in the TUI switches.
+
+  Its interactive TUI has no `--model` flag (opencode 2.3 refuses it), so the launcher can't choose one.
+- **Prompt:** `--prompt` submits the initial prompt as soon as the TUI is up, like Claude's.
+- **Reaching it:** opencode has nothing like Remote Control, so attach to the session with `tmux attach -t <name>` (over SSH from the phone, or at the PC).
+
+  The session itself lives in opencode's background service, like every opencode session on this machine.
+- **Binary:** opencode's installer puts it in `~/.opencode/bin` and adds that to the shell rc only, so the service's `PATH` (and a tmux server the launcher started) lacks it.
+
+  The server uses a bare `opencode` when its own `PATH` has one, and otherwise `~/.opencode/bin/opencode` by its full path.
+
+  Neither there: the launch is refused with "opencode not found…" before any tmux session is made.
+
+  The same lookup applies to `claude` (`~/.local/bin/claude`, `~/.claude/local/claude`).
 
 ## Directory navigation
 
@@ -59,7 +87,7 @@ Tap the mic in the prompt box, speak, tap it again.
 
 The words land in the prompt at the cursor (at the end if you never placed one), with a space added where they meet other words; edit them or launch straight away.
 
-While you record, a second button sits next to the stop button: **▶** (stop & send) stops the same way, then launches the first mode in `config.json` (**Claude** in the shipped one) once the transcript is in the prompt.
+While you record, a second button sits next to the stop button: **▶** (stop & send) stops the same way, then launches the selected agent's first mode in `config.json` (**Claude** or **OpenCode** in the shipped one) once the transcript is in the prompt.
 
 The launch uses the prompt as it stands then, typed text included, and whatever directory, model and name are selected at that moment.
 
@@ -233,10 +261,16 @@ It is your local copy and is not tracked by git; `config.example.json` is the te
 Keys:
 
 - `favorites` — pinned directory chips (`~` is expanded).
-- `models` — the model choices (`id` = `--model` value + `label`; first is the default).
+- `models` — the model choices for Claude (`id` = `--model` value + `label`; first is the default).
 
   Each has an optional `arg` if the CLI value differs from the `id`.
-- `modes` — the launch buttons and their `claude` args.
+- `modes` — the launch buttons and the args they add to their agent's command.
+
+  `agent` picks the agent: `claude` (the default when absent) or `opencode`.
+
+  The agent toggle lists the agents in the order their first mode appears, and shows only when there are two.
+
+  A mode naming another agent is left out, with one line in the journal.
 - `allowedRoots` — directories the launcher may touch.
 - `token` — optional shared secret (`x-launcher-token` header / `?token=`).
 
@@ -312,7 +346,14 @@ It needs the graphical session to export them to the manager, which `~/.xprofile
 node --test test/transcribe.test.mjs   # the dictation API (about 20 s)
 node test/browser.mjs                  # the PWA in headless Chromium with a fake microphone (about 45 s)
 node --test test/systemd-scope.test.mjs  # a service stop leaves the tmux server alive; sessions get DISPLAY (about 1 s)
+node --test test/launch.test.mjs       # each agent's command line, through a real tmux (about 1 s)
 ```
+
+`launch.test.mjs` runs `server.mjs` with its own `HOME`, `PATH` and tmux socket dir, and fake `claude` and `opencode` binaries that record their arguments.
+
+It checks each agent's command line (model, Remote Control and the prompt for Claude; only `--prompt` for OpenCode, even when a model is sent), the prompt arriving as one verbatim argument, `/api/config`'s agents, the agent tag in the sessions list, opencode found in `~/.opencode/bin` when it is not on `PATH`, a missing agent and an unknown mode refused, and no mode starting the first one.
+
+It never talks to your tmux server, and it skips itself without `tmux`.
 
 `systemd-scope.test.mjs` runs `server.mjs` as a throwaway transient user service with its own tmux socket dir (`TMUX_TMPDIR`) and a fake `claude` on `PATH`, launches one session, stops the service and checks the tmux server survived.
 
@@ -342,9 +383,9 @@ Even the real `stt` reached by mistake would stop at "no key" before any network
 
 One case runs the real `stt` with a throwaway config holding `provider = fake`, which needs no key and never touches the network; it is skipped when `stt` is not on `PATH`.
 
-The launch buttons are never pressed.
+`launch.test.mjs` is the only one that reaches `/api/launch`, and it only ever starts its fake agents on its own tmux socket.
 
-The browser test also aborts `/api/launch` at the network layer, and the test config's `allowedRoots` is a scratch dir, so even a stray launch would be refused.
+The browser test aborts `/api/launch` at the network layer, and answers it itself where a launch is the point (stop & send, the OpenCode button), and the test config's `allowedRoots` is a scratch dir, so even a stray launch would be refused.
 
 `test/harness.mjs` holds that shared plumbing: the stand-in `stt`, the server spawner and the clip generator.
 
@@ -378,7 +419,9 @@ It checks the recording UI (timer, level meter, launch buttons disabled), the dr
 
 It checks a failure kept in the bar (launch buttons usable and uncovered at 390×844 and 375×667, surviving other toasts), Retry re-sending the same recording, a new recording or Discard replacing it, and Retry left out for a too-short clip, 503, 413 and 415 but kept for 429, 502 and network errors.
 
-It checks a reload mid-transcription resuming the job 15 minutes on, one past 30 minutes reported as expired, Cancel freeing the page from a hung poll with Retry then waiting on the same job, a failed first poll after a long suspend not ending the dictation, a new recording dropping an old pending id, an old cached `index.html` still giving working launch buttons, and no console errors.
+It checks a reload mid-transcription resuming the job 15 minutes on, one past 30 minutes reported as expired, Cancel freeing the page from a hung poll with Retry then waiting on the same job, a failed first poll after a long suspend not ending the dictation, a new recording dropping an old pending id, an old cached `index.html` still giving working launch buttons (every mode's, when it predates the agent toggle), and no console errors.
+
+It checks the agent toggle: Claude selected first with its modes and the model picker, OpenCode showing only its button without the picker, its launch sending no model and its toast pointing at `tmux attach`, stop & send starting OpenCode, and the switch back keeping the model choice.
 
 Neither covers a real iPhone: Chromium never records AAC, so iOS recorder behaviour (chunk timing, a `stop` event that never fires) still needs a check on the phone.
 

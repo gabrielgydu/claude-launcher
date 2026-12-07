@@ -75,8 +75,16 @@
       </div>
     </section>
 
-    <section class="field" id="modelField" hidden>
-      <div id="modelSelect" class="segmented"></div>
+    <!-- One row for what runs: the agent, shown when config.json has modes for more
+         than one (Claude, OpenCode), and the model, for an agent that takes one.
+         Wraps to two rows only where the screen is too narrow for both. -->
+    <section class="field pickers">
+      <div id="agentField" class="picker" hidden>
+        <div id="agentSelect" class="segmented" role="group" aria-label="Agent"></div>
+      </div>
+      <div id="modelField" class="picker" hidden>
+        <div id="modelSelect" class="segmented"></div>
+      </div>
     </section>
 
     <section class="launch">

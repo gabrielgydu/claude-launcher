@@ -1,6 +1,6 @@
 // Service worker: cache the app shell so the PWA opens instantly and offline.
 // API calls are always network-only (never cached).
-const CACHE = 'claude-launcher-v10';
+const CACHE = 'claude-launcher-v11';
 const SHELL = [
   '/',
   '/index.html',

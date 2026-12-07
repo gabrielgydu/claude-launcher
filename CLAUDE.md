@@ -11,6 +11,7 @@ The checks (see README § Tests):
 ```bash
 node --check server.mjs
 node --test test/systemd-scope.test.mjs
+node --test test/launch.test.mjs
 node --test test/transcribe.test.mjs
 node test/browser.mjs
 ```

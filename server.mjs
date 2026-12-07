@@ -1,8 +1,8 @@
 // Claude Launcher — tiny zero-dependency server that creates tmux+claude sessions
 // on this machine, driven by an installable iOS PWA. See README.md.
 import http from 'node:http';
-import { readFile, stat, readdir, writeFile, unlink, mkdtemp, rm } from 'node:fs/promises';
-import { readFileSync, existsSync, realpathSync, createWriteStream, rmSync } from 'node:fs';
+import { readFile, stat, readdir, writeFile, unlink, mkdtemp, rm, access } from 'node:fs/promises';
+import { readFileSync, existsSync, realpathSync, createWriteStream, rmSync, constants as fsConstants } from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
@@ -69,6 +69,10 @@ function isUnderAllowed(p) {
 // ---------- shell / name safety ----------
 function shQuote(s) {
   return "'" + String(s).replace(/'/g, "'\\''") + "'";
+}
+// A command word left bare when it needs no quoting, so the pane reads `claude …`.
+function shWord(s) {
+  return /^[A-Za-z0-9_./-]+$/.test(s) ? s : shQuote(s);
 }
 function sanitizeName(s) {
   return String(s || '')
@@ -145,13 +149,17 @@ async function tmuxNewSession(args) {
     await execFileP('tmux', ['new-session', ...args], opts);
   }
 }
+// A tmux user option on each session launched from here, naming its agent.
+const AGENT_OPTION = '@claude-launcher-agent';
 async function listSessions() {
   try {
-    const fmt = '#{session_name}\t#{session_created}\t#{pane_current_path}\t#{session_attached}';
+    // The agent a session was launched with (empty for sessions not started here).
+    // Not pane_current_command: that names the `$SHELL -c` wrapper while the agent runs.
+    const fmt = `#{session_name}\t#{session_created}\t#{pane_current_path}\t#{session_attached}\t#{${AGENT_OPTION}}`;
     const { stdout } = await execFileP('tmux', ['list-sessions', '-F', fmt], { timeout: 2000 });
     return stdout.split('\n').filter(Boolean).map((line) => {
-      const [name, created, cwd, attached] = line.split('\t');
-      return { name, created: Number(created) * 1000, cwd: tildify(cwd || ''), attached: attached !== '0' };
+      const [name, created, cwd, attached, agent] = line.split('\t');
+      return { name, created: Number(created) * 1000, cwd: tildify(cwd || ''), attached: attached !== '0', agent: agent || null };
     });
   } catch { return []; }
 }
@@ -188,6 +196,78 @@ function favorites() {
 }
 function models() {
   return (getConfig().models || []).map((m) => ({ id: m.id, label: m.label || m.id, arg: m.arg || m.id }));
+}
+
+// ---------- agents ----------
+// The CLI a mode starts. A mode names its agent ("agent" in config.json, claude when
+// absent); the agent fixes the binary, whether the model picker and Remote Control
+// apply, and how the initial prompt is passed. `prompt` gets the shell expression
+// that expands to the prompt text, and returns the arguments that carry it.
+const AGENTS = {
+  claude: {
+    label: 'Claude',
+    bin: 'claude',
+    // Where Claude Code's installers put it, for a PATH that lacks them.
+    fallbacks: ['~/.local/bin/claude', '~/.claude/local/claude'],
+    models: true,
+    remoteControl: true,
+    prompt: (expr) => [expr],
+  },
+  opencode: {
+    label: 'OpenCode',
+    bin: 'opencode',
+    // opencode's installer puts it here and adds it to the shell rc only, so neither
+    // the service's PATH nor a tmux server started from here has it.
+    fallbacks: ['~/.opencode/bin/opencode'],
+    // The interactive TUI has no --model (opencode 2.3 rejects the flag): it starts on
+    // the model used last, which alt+p changes. No Remote Control equivalent either.
+    models: false,
+    remoteControl: false,
+    // Submitted on start, like claude's positional prompt.
+    prompt: (expr) => ['--prompt', expr],
+  },
+};
+const DEFAULT_AGENT = 'claude';
+function agentId(mode) {
+  return mode.agent || DEFAULT_AGENT;
+}
+// Modes whose agent this server knows; a typo'd agent is logged once, not offered.
+const warnedAgents = new Set();
+function modes() {
+  return (getConfig().modes || []).filter((m) => {
+    if (Object.hasOwn(AGENTS, agentId(m))) return true;
+    if (!warnedAgents.has(agentId(m))) {
+      warnedAgents.add(agentId(m));
+      console.error(`[config] mode "${m.id}" names an unknown agent "${agentId(m)}"; known: ${Object.keys(AGENTS).join(', ')}`);
+    }
+    return false;
+  });
+}
+// The agents with at least one mode, in the order their first mode appears.
+function agents() {
+  const ids = [...new Set(modes().map(agentId))];
+  return ids.map((id) => ({ id, label: AGENTS[id].label, models: AGENTS[id].models }));
+}
+async function isExecutableFile(p) {
+  try {
+    await access(p, fsConstants.X_OK);
+    return (await stat(p)).isFile();
+  } catch { return false; }
+}
+// The command word for the pane. Found on this process's PATH: the bare name, as
+// typed in a shell (a tmux server started from here inherits this PATH, and one
+// started from a login shell has at least as much). Otherwise an absolute install
+// location, or null when the agent is not installed.
+async function resolveAgentBin(agent) {
+  const dirs = (process.env.PATH || '').split(path.delimiter).filter((d) => path.isAbsolute(d));
+  for (const d of dirs) {
+    if (await isExecutableFile(path.join(d, agent.bin))) return agent.bin;
+  }
+  for (const f of agent.fallbacks) {
+    const p = expandHome(f);
+    if (await isExecutableFile(p)) return p;
+  }
+  return null;
 }
 async function searchDirs(q) {
   q = (q || '').trim();
@@ -233,21 +313,38 @@ async function launch({ dir, name, prompt, mode, model }) {
   if (!isUnderAllowed(dir)) throw httpErr(403, 'directory not allowed: ' + tildify(dir));
 
   const cfg = getConfig();
-  const modeDef = (cfg.modes || []).find((m) => m.id === mode) || (cfg.modes || [])[0];
+  const modeList = modes();
+  // No mode = the first one. An unknown one is refused rather than replaced by the
+  // first: that could start a different agent than the button said.
+  let modeDef = modeList[0];
+  if (mode != null && mode !== '') {
+    modeDef = modeList.find((m) => m.id === mode);
+    if (!modeDef) throw httpErr(400, 'unknown mode: ' + mode);
+  }
   if (!modeDef) throw httpErr(400, 'no launch modes configured');
+  const agent = AGENTS[agentId(modeDef)];
 
-  // Model is orthogonal to mode: any mode can start on any configured model.
-  // Default to the first configured model; an explicit unknown id is rejected.
-  const modelList = models();
+  // Model is orthogonal to mode: any claude mode can start on any configured model.
+  // Default to the first configured model; an explicit unknown id is rejected. An
+  // agent without a model choice ignores the field (a page from before agents sends it).
   let modelDef = null;
-  if (model != null && model !== '') {
-    modelDef = modelList.find((m) => m.id === model);
-    if (!modelDef) throw httpErr(400, 'unknown model: ' + model);
-  } else {
-    modelDef = modelList[0] || null;
+  if (agent.models) {
+    const modelList = models();
+    if (model != null && model !== '') {
+      modelDef = modelList.find((m) => m.id === model);
+      if (!modelDef) throw httpErr(400, 'unknown model: ' + model);
+    } else {
+      modelDef = modelList[0] || null;
+    }
   }
 
-  const base = sanitizeName(name) || sanitizeName(path.basename(dir)) || 'claude';
+  const bin = await resolveAgentBin(agent);
+  if (!bin) {
+    throw httpErr(400, `${agent.bin} not found on PATH or in ${agent.fallbacks.join(', ')}`);
+  }
+  const remoteControl = agent.remoteControl && cfg.remoteControl !== false;
+
+  const base = sanitizeName(name) || sanitizeName(path.basename(dir)) || agent.bin;
 
   // The initial prompt is written to a private temp file (0600, fail-if-exists) and
   // read with "$(cat FILE)". This keeps the typed command on a single line and is
@@ -259,23 +356,24 @@ async function launch({ dir, name, prompt, mode, model }) {
   }
 
   try {
-    // Run claude as the pane's *own* command rather than typing it into an interactive
-    // shell with send-keys. tmux execs this via `sh -c`, so there's no race against a
-    // shell still sourcing its rc — that race silently swallowed the keystrokes (Enter
-    // included) and claude never started. `exec $SHELL` leaves a normal interactive
-    // shell in the pane once claude exits. The command + session name are built inside
-    // the retry loop because --remote-control needs the (possibly bumped) session name.
+    // Run the agent as the pane's *own* command rather than typing it into an
+    // interactive shell with send-keys. tmux execs this via `sh -c`, so there's no race
+    // against a shell still sourcing its rc — that race silently swallowed the
+    // keystrokes (Enter included) and claude never started. `exec $SHELL` leaves a
+    // normal interactive shell in the pane once the agent exits. The command + session
+    // name are built inside the retry loop because --remote-control needs the
+    // (possibly bumped) session name.
     const shell = process.env.SHELL || '/bin/sh';
     let session = await uniqueSessionName(base);
-    let claudeCmd = '';
+    let agentCmd = '';
     let created = false;
     for (let attempt = 0; attempt < 5 && !created; attempt++) {
-      const parts = ['claude', ...(modeDef.args || []).map(shQuote)];
+      const parts = [shWord(bin), ...(modeDef.args || []).map(shQuote)];
       if (modelDef) parts.push('--model', shQuote(modelDef.arg));
-      if (cfg.remoteControl !== false) parts.push('--remote-control', shQuote(session));
-      if (promptFile) parts.push(`"$(cat ${shQuote(promptFile)})"`);
-      claudeCmd = parts.join(' ');
-      const paneCmd = `${claudeCmd}; exec ${shQuote(shell)} -i`;
+      if (remoteControl) parts.push('--remote-control', shQuote(session));
+      if (promptFile) parts.push(...agent.prompt(`"$(cat ${shQuote(promptFile)})"`));
+      agentCmd = parts.join(' ');
+      const paneCmd = `${agentCmd}; exec ${shQuote(shell)} -i`;
       try {
         await tmuxNewSession(['-d', '-s', session, '-c', dir, paneCmd]);
         created = true;
@@ -285,10 +383,24 @@ async function launch({ dir, name, prompt, mode, model }) {
       }
     }
     if (!created) throw httpErr(500, 'could not allocate a free session name');
+    // Only for the sessions list; a session without it still works. set-option takes
+    // a pane target, where an exact session match needs the trailing colon.
+    await execFileP('tmux', ['set-option', '-t', `=${session}:`, AGENT_OPTION, agentId(modeDef)], TMUX_OPTS)
+      .catch((e) => console.error(`[tmux] cannot tag ${session} with its agent: ${e.message}`));
 
     // Success: hand the temp file off to a delayed cleanup and stop owning it here.
     if (promptFile) { const pf = promptFile; promptFile = null; setTimeout(() => { unlink(pf).catch(() => {}); }, 60000); }
-    return { ok: true, session, dir: tildify(dir), mode: modeDef.id, label: modeDef.label, model: modelDef ? modelDef.id : null, command: claudeCmd };
+    return {
+      ok: true,
+      session,
+      dir: tildify(dir),
+      agent: agentId(modeDef),
+      mode: modeDef.id,
+      label: modeDef.label,
+      model: modelDef ? modelDef.id : null,
+      remoteControl,
+      command: agentCmd,
+    };
   } finally {
     // Any error before the hand-off leaves promptFile set -> remove it now.
     if (promptFile) unlink(promptFile).catch(() => {});
@@ -962,12 +1074,12 @@ const server = http.createServer(async (req, res) => {
 
       if (p === '/api/health') return sendJSON(res, 200, { ok: true });
       if (p === '/api/config' && req.method === 'GET') {
-        const cfg = getConfig();
         // The launcher must not depend on dictation: a broken transcription block
         // only turns the mic off.
         const transcribe = publicTranscribe(await transcriptionSetup());
         return sendJSON(res, 200, {
-          modes: (cfg.modes || []).map((m) => ({ id: m.id, label: m.label, subtitle: m.subtitle || '' })),
+          modes: modes().map((m) => ({ id: m.id, label: m.label, subtitle: m.subtitle || '', agent: agentId(m) })),
+          agents: agents(),
           models: models().map((m) => ({ id: m.id, label: m.label })),
           favorites: favorites().map((f) => ({ path: tildify(f.path), label: f.label })),
           home: '~',

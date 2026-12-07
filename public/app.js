@@ -26,6 +26,10 @@ const store = {
 const state = {
   dir: '~',
   modes: [],
+  // Agents with at least one mode ({ id, label, models }). `agent` is the selected
+  // one; null on a page without the agent toggle, which then shows every mode.
+  agents: [],
+  agent: null,
   models: [],
   model: null,
   favorites: [],
@@ -161,7 +165,9 @@ async function openSessions() {
     name.textContent = s.name;
     const meta = document.createElement('span');
     meta.className = 'meta';
-    meta.textContent = s.cwd;
+    // The agent it was launched with; sessions not started here have none.
+    const agent = s.agent && state.agents.find((a) => a.id === s.agent);
+    meta.textContent = agent ? `${agent.label} · ${s.cwd}` : s.cwd;
     li.appendChild(dot);
     li.appendChild(name);
     li.appendChild(meta);
@@ -198,15 +204,22 @@ async function launch(mode) {
       name: $('sessionName').value.trim(),
       prompt: $('prompt').value,
       mode,
-      model: state.model,
     };
+    // Decided by the mode's agent, not the selected one: stop & send fixed its mode
+    // at the tap, and the toggle may have moved since.
+    const m = state.modes.find((x) => x.id === mode);
+    if (agentUsesModels(m ? modeAgent(m) : null)) body.model = state.model;
     const r = await api('/api/launch', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     });
     const modelTag = r.model ? ` · ${esc(r.model)}` : '';
-    toast(`Started <code>${esc(r.session)}</code> · ${esc(r.label)}${modelTag} in <code>${esc(r.dir)}</code>.<br>Open the Claude app → it appears under remote sessions.`, 'ok');
+    // A server from before agents sends no remoteControl, and always used it.
+    const reach = r.remoteControl === false
+      ? `Attach with <code>tmux attach -t ${esc(r.session)}</code>.`
+      : 'Open the Claude app → it appears under remote sessions.';
+    toast(`Started <code>${esc(r.session)}</code> · ${esc(r.label)}${modelTag} in <code>${esc(r.dir)}</code>.<br>${reach}`, 'ok');
     $('prompt').value = '';
     promptCleared();
     // That prompt is gone: a dictation kept for it (or its pending id, after a
@@ -221,13 +234,66 @@ async function launch(mode) {
   }
 }
 
+// ---------- agents ----------
+// A mode without `agent` comes from a server that only knew claude.
+function modeAgent(m) {
+  return m.agent || 'claude';
+}
+// The selected agent's modes; all of them on a page without the toggle.
+function visibleModes() {
+  return state.agent ? state.modes.filter((m) => modeAgent(m) === state.agent) : state.modes;
+}
+// Whether the model row applies. null (no toggle, or an unknown mode) keeps the
+// row as it always was: shown whenever models are configured.
+function agentUsesModels(id) {
+  const a = id && state.agents.find((x) => x.id === id);
+  return a ? a.models !== false : true;
+}
+
+// Also renders the launch buttons, through setAgent().
+function renderAgents() {
+  // An old cached index.html has no toggle: every mode's button is shown instead.
+  const field = $('agentField');
+  if (field) {
+    const wrap = $('agentSelect');
+    wrap.innerHTML = '';
+    field.hidden = state.agents.length < 2;
+    for (const a of state.agents) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.dataset.agent = a.id;
+      b.textContent = a.label;
+      b.addEventListener('click', () => setAgent(a.id));
+      wrap.appendChild(b);
+    }
+  }
+  setAgent(field && state.agents[0] ? state.agents[0].id : null);
+}
+
+function setAgent(id) {
+  state.agent = id;
+  document.querySelectorAll('#agentSelect button').forEach((b) => {
+    const on = b.dataset.agent === id;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  syncModelField();
+  renderModes();
+  updateSendLabel();
+}
+
+function syncModelField() {
+  $('modelField').hidden = state.models.length === 0 || !agentUsesModels(state.agent);
+}
+
 function renderModes() {
   const wrap = $('modeButtons');
   wrap.innerHTML = '';
-  for (const m of state.modes) {
+  for (const m of visibleModes()) {
     const b = document.createElement('button');
     b.className = 'mode-btn';
     b.dataset.mode = m.id;
+    b.dataset.agent = modeAgent(m); // colours an agent's buttons (style.css)
     b.innerHTML = `${m.label}${m.subtitle ? `<small>${m.subtitle}</small>` : ''}`;
     b.addEventListener('click', () => launch(m.id));
     wrap.appendChild(b);
@@ -241,10 +307,9 @@ function setModel(id) {
 }
 
 function renderModels() {
-  const field = $('modelField');
   const wrap = $('modelSelect');
   wrap.innerHTML = '';
-  field.hidden = state.models.length === 0;
+  syncModelField();
   for (const m of state.models) {
     const b = document.createElement('button');
     b.type = 'button';
@@ -411,9 +476,17 @@ const dict = {
 
 const STATUS_TEXT = { starting: 'Starting microphone…', recording: 'Recording', transcribing: 'Transcribing…' };
 
-// Stop & send launches the first mode in config.json (Claude in the shipped one).
+// Stop & send launches the selected agent's first mode in config.json (Claude or
+// OpenCode in the shipped one).
 function sendMode() {
-  return state.modes[0] || null;
+  return visibleModes()[0] || null;
+}
+function updateSendLabel() {
+  const send = $('sendBtn'); // missing from HTML cached before stop & send
+  if (!send) return;
+  const m = sendMode();
+  send.hidden = !m;
+  if (m) send.setAttribute('aria-label', `Stop and start ${m.label}`);
 }
 
 function phaseStatus(phase) {
@@ -1013,12 +1086,7 @@ function initDictation(cfg) {
   if (t && !t.enabled && t.reason) console.info('Dictation unavailable:', t.reason);
   $('micBtn').hidden = !dict.enabled;
   $('promptBox').classList.toggle('has-mic', dict.enabled);
-  const send = $('sendBtn'); // missing from HTML cached before stop & send
-  if (send) {
-    const m = sendMode();
-    send.hidden = !m;
-    if (m) send.setAttribute('aria-label', `Stop and start ${m.label}`);
-  }
+  updateSendLabel();
   resumePendingDictation();
 }
 
@@ -1072,11 +1140,13 @@ async function init() {
   try {
     const cfg = await api('/api/config');
     state.modes = cfg.modes;
+    // A server from before agents sends none: one Claude agent, no toggle.
+    state.agents = cfg.agents || [];
     state.models = cfg.models || [];
     state.favorites = cfg.favorites;
     renderFavorites();
     renderModels();
-    renderModes();
+    renderAgents();
     setDir(state.favorites[0] ? state.favorites[0].path : '~');
     if (hasDictation) initDictation(cfg);
   } catch (e) {

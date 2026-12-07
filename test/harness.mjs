@@ -288,6 +288,10 @@ export async function startServer({ config, env = {} }) {
 
   const childEnv = { ...process.env };
   for (const k of Object.keys(childEnv)) if (/^(STT_|CLAUDE_LAUNCHER_|FAKE_STT_|ASSEMBLYAI_)/.test(k)) delete childEnv[k];
+  // Run from inside tmux, $TMUX would point the server's tmux calls at the user's
+  // own tmux server, whatever TMUX_TMPDIR says.
+  delete childEnv.TMUX;
+  delete childEnv.TMUX_PANE;
   Object.assign(childEnv, {
     PORT: String(port),
     HOST: '127.0.0.1',
