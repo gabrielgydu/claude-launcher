@@ -17,7 +17,10 @@ import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
-import { missingTools, makeClips, probeAudio, startSttStub, startServer, baseConfig, waitFor } from './harness.mjs';
+import {
+  missingTools, makeClips, probeAudio, startSttStub, startServer, baseConfig, waitFor,
+  startUsageStubs, claudeCacheLines, codexResult,
+} from './harness.mjs';
 
 // The app has no npm dependencies, so there is no local node_modules to find
 // Playwright in unless someone installed one: fall back to the global install.
@@ -54,6 +57,7 @@ if (missing.length) {
 
 const work = await mkdtemp(path.join(os.tmpdir(), 'claude-launcher-browser-'));
 let stub;
+let usageStubs;
 let server;
 let browser;
 // A hung wait must not leave the server, the stub or Chromium behind.
@@ -67,13 +71,23 @@ async function cleanup() {
   if (browser) await browser.close().catch(() => {});
   if (server) await server.stop().catch(() => {});
   if (stub) await stub.close().catch(() => {});
+  if (usageStubs) await usageStubs.close().catch(() => {});
   await rm(work, { recursive: true, force: true }).catch(() => {});
 }
 
 try {
   const clips = await makeClips(work, 'Please fix the failing upload test and then run the whole suite again.');
   stub = await startSttStub({ text: `  ${STUB_TEXT}  `, language: 'en' });
-  server = await startServer({ config: { ...baseConfig(), modes: [...baseConfig().modes, OPENCODE_MODE] }, env: stub.env });
+  // The usage line shows all run long: one limit under 75 %, one at the accent, one
+  // at --meter-full. Resets a few days and a few hours away.
+  usageStubs = await startUsageStubs();
+  const hour = 3600 * 1000;
+  await usageStubs.setCache(claudeCacheLines({ sevenDay: 22, sevenReset: new Date(Date.now() + 73.5 * hour).toISOString(), fable: 80 }));
+  await usageStubs.setCodexPlan({ result: codexResult({ primary: 95, primaryResetsAt: Math.round((Date.now() + 2.5 * hour) / 1000), secondary: 15 }) });
+  server = await startServer({
+    config: { ...baseConfig(), modes: [...baseConfig().modes, OPENCODE_MODE] },
+    env: { ...stub.env, ...usageStubs.env },
+  });
   const BASE = server.base;
 
   browser = await chromium.launch({
@@ -633,17 +647,170 @@ try {
     && (await colourful()).length > 0 && (await themeColor()) === '#1b1714', await themeColor());
   await page.unroute('**/api/launch');
 
+  // ---------- (u) the usage line ----------
+  console.log('\n(u) usage line under the title');
+  const usageText = async () => (await page.innerText('#usage')).replace(/\s+/g, ' ').trim();
+  check('usage line shows both providers and their limits',
+    await waitFor(async () => (await usageText()) === 'Claude 7d 22% Fable 80% Codex 5h 95% 7d 15%', { timeout: 5000 }),
+    JSON.stringify(await usageText()));
+  const levels = await page.$$eval('.usage-meter', (ms) => ms.map((m) => `${m.closest('.usage-group').dataset.provider}.${m.dataset.limit}=${m.dataset.level}`).join(' '));
+  check('each bar coloured by its level', levels === 'claude.seven_day=low claude.fable=mid codex.primary=high codex.secondary=low', levels);
+  const fills = await page.$$eval('.usage-bar > span', (spans) => spans.map((x) => x.style.transform).join(' '));
+  check('bars filled to the percentage', fills === 'scaleX(0.22) scaleX(0.8) scaleX(0.95) scaleX(0.15)', fills);
+  for (const [w, h] of [[430, 932], [390, 844], [375, 667]]) {
+    await page.setViewportSize({ width: w, height: h });
+    check(`at ${w}x${h} the usage line is one line`, await page.$$eval('.usage-meter', (ms) => {
+      const tops = ms.map((m) => m.getBoundingClientRect().top);
+      return Math.max(...tops) - Math.min(...tops) < 2;
+    }));
+  }
+  await page.setViewportSize({ width: 320, height: 568 });
+  check('at 320 wide the usage line stays on screen', await page.$eval('#usage', (u) => u.getBoundingClientRect().right <= innerWidth));
+  // The live config's four favorites wrap onto two rows of chips: the tightest
+  // layout the launcher has, on the smallest phone it targets.
+  await page.setViewportSize({ width: 375, height: 667 });
+  await page.evaluate(() => {
+    state.favorites = [
+      { label: 'career', path: '~/notes/morningpages/career' }, { label: 'development', path: '~/development' },
+      { label: 'lumino', path: '~/notes/lumino' }, { label: 'home (~)', path: '~' },
+    ];
+    renderFavorites();
+  });
+  check('at 375x667 with four favorites and the usage line the launch buttons are fully on screen',
+    await page.$$eval('.mode-btn', (bs) => bs.length > 0 && bs.every((b) => {
+      const r = b.getBoundingClientRect();
+      return r.top >= 0 && r.bottom <= window.innerHeight;
+    })));
+  await page.evaluate(() => { state.favorites = []; renderFavorites(); });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click('#usage');
+  const details = await toastText();
+  check('a tap shows when each limit resets and how fresh the numbers are',
+    /Claude 7d 22%, resets in 3d 1h \(.+\) · Fable 80%, resets in/.test(details)
+    && /Codex 5h 95%, resets in 2h \d+m \(\d/.test(details) && /updated (just now|\d+ min ago)/.test(details), JSON.stringify(details));
+  await page.click('#toast');
+  await scriptNextFetch('/api/usage', { status: 200, body: { providers: [
+    { id: 'claude', label: 'Claude', limits: [{ id: 'seven_day', label: '7d', percent: 30, resetsAt: null }], updatedAt: Date.now() - 2 * hour, error: 'fetch-usage.sh failed (status 1)' },
+    { id: 'codex', label: 'Codex', limits: [], updatedAt: null, error: 'codex not found' },
+  ] } });
+  await page.evaluate(() => refreshUsage());
+  check('old numbers dimmed, a provider without limits left out',
+    (await usageText()) === 'Claude 7d 30%' && (await page.$eval('.usage-group[data-provider="claude"]', (g) => g.classList.contains('stale'))),
+    JSON.stringify(await usageText()));
+  await page.click('#usage');
+  const staleDetails = await toastText();
+  check('details say how old they are, why, and that Codex is unavailable',
+    /updated 2h 0m ago; last refresh failed: fetch-usage.sh failed/.test(staleDetails) && /Codex unavailable: codex not found/.test(staleDetails),
+    JSON.stringify(staleDetails));
+  await page.click('#toast');
+  await scriptNextFetch('/api/usage', { status: 200, body: { providers: [] } });
+  await page.evaluate(() => refreshUsage());
+  check('nothing to show: the line is hidden', !(await page.isVisible('#usage')));
+  await scriptNextFetch('/api/usage', { reject: 'Load failed' });
+  await page.evaluate(() => refreshUsage());
+  check('an unreachable PC changes nothing on screen', !(await page.isVisible('#usage')) && !(await toastShown()));
+  await page.evaluate(() => refreshUsage());
+  check('the next refresh brings the line back', await waitFor(async () => (await usageText()).startsWith('Claude 7d 22%'), { timeout: 3000 }));
+
+  // ---------- (v) one field for the directory and its search ----------
+  console.log('\n(v) the directory field is also the search box');
+  const dirReply = (q) => (q === 'proj'
+    ? [{ path: '/s/dev/proj', label: '~/dev/proj', source: 'frecent' }, { path: '/s/old/proj', label: '~/old/proj', source: 'filesystem' }]
+    : []);
+  await page.route('**/api/dirs?*', (route) => route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify({ dirs: dirReply(new URL(route.request().url()).searchParams.get('q')) }),
+  }));
+  await page.route('**/api/browse?*', (route) => route.fulfill({
+    status: 200, contentType: 'application/json', body: JSON.stringify({ path: '/s/picked', label: '~/picked', parent: null, dirs: [] }),
+  }));
+  const dirValue = () => page.inputValue('#dirSearch');
+  const selectedDir = () => page.evaluate(() => state.dir);
+  const resultCount = () => page.$$eval('#dirResults li', (l) => l.length);
+  const searchFor = async (q, expect) => {
+    await page.click('#dirSearch');
+    await page.keyboard.type(q);
+    if (expect) await waitFor(async () => (await resultCount()) === expect, { timeout: 3000 });
+  };
+  check('no separate path display', !(await page.$('#selectedDir')));
+  check('the field shows the selected directory', (await dirValue()) === (await selectedDir()), await dirValue());
+  await page.click('#dirSearch');
+  check('a tap selects the whole path', await page.$eval('#dirSearch', (f) => f.value.length > 0 && f.selectionStart === 0 && f.selectionEnd === f.value.length));
+  await page.keyboard.type('proj');
+  check('typing replaces the path with the query', (await dirValue()) === 'proj');
+  check('results shown', await waitFor(async () => (await resultCount()) === 2, { timeout: 3000 }));
+  await page.click('#dirResults li:first-child');
+  check('picking a result selects it and shows it in the field',
+    (await selectedDir()) === '~/dev/proj' && (await dirValue()) === '~/dev/proj' && (await resultCount()) === 0);
+  check('and takes the keyboard down', await page.evaluate(() => document.activeElement !== document.getElementById('dirSearch')));
+
+  await searchFor('proj', 2);
+  await page.evaluate(() => document.getElementById('dirSearch').blur()); // what hiding the iOS keyboard does
+  check('hiding the keyboard keeps the query and its results', (await resultCount()) === 2 && (await dirValue()) === 'proj');
+  await page.click('#prompt'); // the results cover the session name
+  check('a tap elsewhere closes them and puts the path back',
+    (await resultCount()) === 0 && (await dirValue()) === '~/dev/proj' && (await selectedDir()) === '~/dev/proj');
+
+  await searchFor('proj', 2);
+  await page.keyboard.press('Enter');
+  check('Enter takes the first result', (await selectedDir()) === '~/dev/proj' && (await resultCount()) === 0);
+  await searchFor('~/typed/path/');
+  await page.waitForTimeout(400); // its search finds nothing
+  await page.keyboard.press('Enter');
+  check('Enter on a typed path without results takes the path, trailing slash dropped',
+    (await selectedDir()) === '~/typed/path' && (await dirValue()) === '~/typed/path');
+  await searchFor('zzz');
+  await page.keyboard.press('Escape');
+  check('Escape puts the path back', (await dirValue()) === '~/typed/path' && (await resultCount()) === 0);
+
+  const launchBodies = [];
+  await page.route('**/api/launch', (route) => {
+    launchBodies.push(route.request().postDataJSON());
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(launchReply(route.request().postDataJSON())) });
+  });
+  await searchFor('zzz');
+  await page.click('.mode-btn[data-mode="normal"]');
+  check('a launch with a query in the field starts in the selected directory',
+    await waitFor(() => launchBodies.length === 1, { timeout: 3000 }) && launchBodies[0].dir === '~/typed/path'
+    && (await dirValue()) === '~/typed/path', JSON.stringify(launchBodies));
+  await page.unroute('**/api/launch');
+  await page.click('#toast').catch(() => {});
+
+  await searchFor('proj', 2);
+  await page.click('#browseBtn');
+  check('Browse ends the search', (await resultCount()) === 0 && (await dirValue()) === '~/typed/path'
+    && await waitFor(() => page.isVisible('#browseModal'), { timeout: 3000 }));
+  await page.click('#browseUse');
+  check('the folder picked in Browse shows in the field', (await selectedDir()) === '~/picked' && (await dirValue()) === '~/picked');
+  await page.unroute('**/api/dirs?*');
+  await page.unroute('**/api/browse?*');
+
   // ---------- (k) an old cached index.html next to this app.js ----------
   console.log('\n(k) old HTML with the new script still launches');
   const html = await (await fetch(BASE + '/index.html')).text();
   const noSend = html.replace(/<button id="sendBtn"[\s\S]*?<\/button>/, '');
   // Each with how many launch buttons it shows: without the toggle, every mode's.
   const noAgents = html.replace(/<div id="agentField"[\s\S]*?<\/div>\s*<\/div>/, '');
+  // The path in its own box above a search-only field, and no usage line.
+  const oldDirField = html
+    .replace(/<button id="usage"[\s\S]*?<\/button>/, '')
+    .replace(/<div class="search-wrap">[\s\S]*?<div id="favorites" class="chips"><\/div>/, `<div id="selectedDir" class="selected-dir" tabindex="0">~</div>
+      <div id="favorites" class="chips"></div>
+      <div class="search-wrap">
+        <div class="search-row">
+          <input id="dirSearch" type="search" placeholder="Search dirs" />
+          <button id="browseBtn" class="ghost" type="button">Browse</button>
+        </div>
+        <ul id="dirResults" class="results"></ul>
+      </div>`);
+  check('the old-directory-field variant really has the old markup',
+    oldDirField.includes('id="selectedDir"') && !oldDirField.includes('id="usage"') && !oldDirField.includes('dir-input'));
   const variants = {
     'pre-dictation HTML': [noSend.replace(/<button id="micBtn"[\s\S]*?<\/button>/, '').replace(/<div id="dictateBar"[\s\S]*?<\/div>/, ''), 2],
     'first dictation release (no Retry button)': [noSend.replace(/<button id="dictateRetry"[\s\S]*?<\/button>/, ''), 2],
     'before stop & send (no send button)': [noSend, 2],
     'before agents (no toggle)': [noAgents, 3, 'Claude Launcher'],
+    'before the usage line and the one directory field': [oldDirField, 2],
   };
   check('the no-toggle variant really lacks the toggle', html !== noAgents && !noAgents.includes('agentField'));
   for (const [label, [body, buttons, title = 'Launcher']] of Object.entries(variants)) {

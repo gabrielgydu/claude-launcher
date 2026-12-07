@@ -1,17 +1,19 @@
-// Shared plumbing for the dictation tests: a stand-in `stt` command, the real
+// Shared plumbing for the tests: a stand-in `stt` command, stand-ins for the usage
+// line's sources (the Claude fetch script and `codex app-server`), the real
 // server.mjs on a free port with its own config and temp dir, and audio made at
 // test time.
 //
 // Nothing here touches the live service (port 8838), the project's config.json,
 // stt's config or a provider: every server gets a throwaway config, its own
 // TMPDIR, and an STT_CONFIG that does not exist, so even the real stt reached by
-// mistake stops at "no key" before any network.
+// mistake stops at "no key" before any network. Its usage sources are paths that
+// do not exist unless a test passes stand-ins, so no test reads a real account.
 import http from 'node:http';
 import net from 'node:net';
 import { spawn, execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { promisify } from 'node:util';
-import { mkdtemp, mkdir, writeFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promises';
 import { rmSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import os from 'node:os';
@@ -235,6 +237,116 @@ export async function startSttStub({ text, language = 'en' } = {}) {
   return stub;
 }
 
+// ---------- stand-ins for the usage line's sources ----------
+// The Claude fetch script, run by the server as `bash <script>`: it counts its runs,
+// optionally sleeps, copies `fetch-next` (when there is one) over the cache, and
+// exits with the status in `fetch-exit` (0 without one).
+const FAKE_FETCH_USAGE = `#!/bin/sh
+# The stand-in ~/.claude/fetch-usage.sh of test/harness.mjs.
+d=$(dirname "$0")
+echo run >> "$d/fetch-runs"
+[ -f "$d/fetch-sleep" ] && sleep "$(cat "$d/fetch-sleep")"
+[ -f "$d/fetch-next" ] && cp "$d/fetch-next" "$d/claude-usage-cache"
+exit "$(cat "$d/fetch-exit" 2>/dev/null || echo 0)"
+`;
+
+// `codex app-server`: answers initialize and account/rateLimits/read as
+// codex-plan.json next to it says, and logs its start, every message it got and its
+// stdin closing to codex-log.jsonl. Plans:
+//   { result }      rateLimits/read answers with this result
+//   { error }       rateLimits/read answers with a JSON-RPC error carrying this message
+//   { mode: 'exit' }  exits 3 at start, with a line on stderr
+//   { mode: 'hang' }  answers nothing and outlives its stdin closing
+const FAKE_CODEX = `#!${process.execPath}
+// The stand-in codex of test/harness.mjs. No import statements: Node runs it as
+// either module type.
+(async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const dir = path.dirname(process.argv[1]);
+  const plan = JSON.parse(fs.readFileSync(path.join(dir, 'codex-plan.json'), 'utf8'));
+  const log = (o) => fs.appendFileSync(path.join(dir, 'codex-log.jsonl'), JSON.stringify(o) + '\\n');
+  log({ pid: process.pid, argv: process.argv.slice(2) });
+  if (plan.mode === 'exit') {
+    process.stderr.write('fake codex: refusing to start\\n');
+    process.exit(3);
+  }
+  if (plan.mode === 'hang') {
+    setInterval(() => {}, 1000);
+    setTimeout(() => process.exit(1), 60000).unref(); // never outlive a test run by much
+  }
+  const send = (o) => process.stdout.write(JSON.stringify(o) + '\\n');
+  // The real one says this before anything else.
+  send({ method: 'remoteControl/status/changed', params: { status: 'disabled' } });
+  let buf = '';
+  process.stdin.on('data', (d) => {
+    buf += d;
+    let i;
+    while ((i = buf.indexOf('\\n')) >= 0) {
+      const msg = JSON.parse(buf.slice(0, i));
+      buf = buf.slice(i + 1);
+      log({ received: msg });
+      if (plan.mode === 'hang') continue;
+      if (msg.method === 'initialize') send({ id: msg.id, result: { userAgent: 'fake-codex' } });
+      if (msg.method === 'account/rateLimits/read') {
+        send(plan.error ? { id: msg.id, error: { code: -32600, message: plan.error } } : { id: msg.id, result: plan.result });
+      }
+    }
+  });
+  process.stdin.on('end', () => {
+    log({ eof: true });
+    if (plan.mode !== 'hang') process.exit(0);
+  });
+})();
+`;
+
+// A codex rateLimits/read result shaped like the real one (codex 0.173).
+export function codexResult({ primary = 0, secondary = 15, primaryResetsAt = 1796674823, secondaryResetsAt = 1796893447 } = {}) {
+  const snap = {
+    limitId: 'codex',
+    limitName: null,
+    primary: { usedPercent: primary, windowDurationMins: 300, resetsAt: primaryResetsAt },
+    secondary: { usedPercent: secondary, windowDurationMins: 10080, resetsAt: secondaryResetsAt },
+    credits: { hasCredits: false, unlimited: false, balance: '0' },
+    planType: 'plus',
+    rateLimitReachedType: null,
+  };
+  return { ordinaryUsageAllowed: true, rateLimits: snap, rateLimitsByLimitId: { codex: snap }, rateLimitResetCredits: null, accountId: 'acct-test' };
+}
+
+// The lines ~/.claude/fetch-usage.sh writes: 5h %, 7d %, 5h reset, 7d reset, Fable %,
+// Fable reset. A null Fable leaves its two lines empty, as the script does.
+export function claudeCacheLines({ sevenDay = 22, sevenReset = '2026-12-13T17:00:00.419569+00:00', fable = 20, fableReset = '2026-12-13T17:00:00.419715+00:00' } = {}) {
+  return ['0', String(sevenDay), '', sevenReset, fable == null ? '' : String(fable), fable == null ? '' : fableReset].join('\n') + '\n';
+}
+
+export async function startUsageStubs() {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'claude-launcher-fake-usage-'));
+  const fetchScript = path.join(dir, 'fetch-usage.sh');
+  const cache = path.join(dir, 'claude-usage-cache');
+  const codex = path.join(dir, 'codex');
+  await writeFile(fetchScript, FAKE_FETCH_USAGE, { mode: 0o755 });
+  await writeFile(codex, FAKE_CODEX, { mode: 0o755 });
+  await writeFile(path.join(dir, 'codex-plan.json'), JSON.stringify({ result: codexResult() }));
+  const lines = async (file) => (await readFile(path.join(dir, file), 'utf8').catch(() => '')).split('\n').filter(Boolean);
+  return {
+    dir,
+    cache,
+    env: { CLAUDE_LAUNCHER_CLAUDE_USAGE_FETCH: fetchScript, CLAUDE_LAUNCHER_CLAUDE_USAGE_CACHE: cache, CLAUDE_LAUNCHER_CODEX: codex },
+    // What the cache holds now, and what the next fetch writes over it (null: nothing).
+    setCache: (text) => writeFile(cache, text),
+    setNext: (text) => (text == null ? rm(path.join(dir, 'fetch-next'), { force: true }) : writeFile(path.join(dir, 'fetch-next'), text)),
+    setFetchExit: (code) => writeFile(path.join(dir, 'fetch-exit'), String(code)),
+    setFetchSleep: (seconds) => writeFile(path.join(dir, 'fetch-sleep'), String(seconds)),
+    removeFetchScript: () => rm(fetchScript, { force: true }),
+    setCodexPlan: (plan) => writeFile(path.join(dir, 'codex-plan.json'), JSON.stringify(plan)),
+    fetchRuns: async () => (await lines('fetch-runs')).length,
+    codexLog: async () => (await lines('codex-log.jsonl')).map((l) => JSON.parse(l)),
+    clearLogs: () => Promise.all(['fetch-runs', 'codex-log.jsonl'].map((f) => rm(path.join(dir, f), { force: true }))),
+    close: () => rm(dir, { recursive: true, force: true }),
+  };
+}
+
 // The real stt command, for the tests that run it with the fake provider; null
 // when it is not installed.
 export async function realStt() {
@@ -298,6 +410,10 @@ export async function startServer({ config, env = {} }) {
     CLAUDE_LAUNCHER_CONFIG: configPath,
     TMPDIR: tmp,
     STT_CONFIG: path.join(dir, 'no-stt-config'),
+    // The usage line's sources: never the real ones unless a test passes stand-ins.
+    CLAUDE_LAUNCHER_CLAUDE_USAGE_FETCH: path.join(dir, 'no-fetch-usage.sh'),
+    CLAUDE_LAUNCHER_CLAUDE_USAGE_CACHE: path.join(dir, 'no-claude-usage-cache'),
+    CLAUDE_LAUNCHER_CODEX: path.join(dir, 'no-codex'),
   }, env);
   const proc = spawn(process.execPath, [path.join(ROOT, 'server.mjs')], { env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
   liveServers.set(proc, dir);

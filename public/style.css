@@ -16,12 +16,13 @@
   --chrome: #1b1714; /* the browser's status bar (meta theme-color, set by app.js) */
   --ok: #6cc28f;
   --rec: #e5534b;
+  --meter-full: var(--rec); /* a usage limit at 90 % or more */
   --radius: 16px;
 }
 
 /* OpenCode's theme, on while the agent toggle says OpenCode (app.js sets
    data-agent): black, white and gray. Only the recording red stays, so a live
-   microphone can't be mistaken for an idle one. */
+   microphone can't be mistaken for an idle one; a nearly used-up limit is white. */
 :root[data-agent="opencode"] {
   --bg: #000000;
   --surface: #111111;
@@ -37,6 +38,7 @@
   --dim: #6b6b6b;
   --chrome: #000000;
   --ok: #d9d9d9;
+  --meter-full: #ffffff;
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -98,17 +100,6 @@ html, body {
 
 .field { display: flex; flex-direction: column; gap: 10px; }
 
-.selected-dir {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: 14px 16px;
-  font-family: ui-monospace, "SF Mono", Menlo, monospace;
-  font-size: 15px;
-  color: var(--accent);
-  word-break: break-all;
-}
-
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .chip {
   background: var(--surface);
@@ -123,6 +114,44 @@ html, body {
 
 .search-wrap { position: relative; }
 .search-row { display: flex; gap: 8px; }
+/* The selected directory, which typing turns into a search. */
+.dir-input {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  color: var(--accent);
+}
+.dir-input::placeholder { font-family: -apple-system, BlinkMacSystemFont, system-ui, sans-serif; color: var(--dim); }
+.browse-btn { flex: none; width: 52px; padding: 0; display: grid; place-items: center; }
+.browse-btn svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; }
+
+/* ---------- usage line ----------
+   One group per provider, one meter per limit: label and percentage over a thin
+   bar. The bar takes the accent at 75 % and --meter-full at 90 %. */
+.usage {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 14px;
+  margin-top: -8px; /* sits with the title row */
+  padding: 0 2px;
+  background: none;
+  border-radius: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  text-align: left;
+}
+.usage-group { display: flex; align-items: flex-start; gap: 9px; }
+.usage-group.stale { opacity: 0.5; }
+.usage-name { color: var(--text); font-weight: 600; line-height: 16px; }
+.usage-meter { display: flex; flex-direction: column; gap: 3px; }
+.usage-text { line-height: 16px; white-space: nowrap; }
+.usage-pct { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.usage-bar { display: block; height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.usage-bar > span { display: block; height: 100%; background: var(--muted); transform-origin: left center; }
+.usage-meter[data-level="mid"] .usage-bar > span { background: var(--accent); }
+.usage-meter[data-level="high"] .usage-bar > span { background: var(--meter-full); }
+.usage-meter[data-level="high"] .usage-pct { color: var(--meter-full); }
 
 .segmented {
   display: flex;
@@ -264,6 +293,7 @@ button:active { transform: scale(0.98); }
 .toast.ok { border-color: var(--ok); }
 .toast.err { border-color: var(--accent-2); }
 .toast code { font-family: ui-monospace, monospace; color: var(--accent); }
+.toast small { color: var(--muted); font-size: 12px; }
 
 /* ---------- dictation ----------
    Every state below keys off #promptField[data-dictation]; app.js only sets that

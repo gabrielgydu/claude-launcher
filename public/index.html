@@ -32,17 +32,27 @@
       </button>
     </header>
 
+    <!-- How much of the Claude and Codex plans is used (GET /api/usage). Hidden
+         until a provider reports; a tap shows the reset times and the data's age. -->
+    <button id="usage" class="usage" type="button" hidden></button>
+
     <section class="field" id="dirField">
-      <div id="selectedDir" class="selected-dir" tabindex="0">~</div>
-      <div id="favorites" class="chips"></div>
+      <!-- One field for the directory: it shows the selected one, and typing in it
+           searches (frecency + filesystem). A tap elsewhere puts the selection back. -->
       <div class="search-wrap">
         <div class="search-row">
-          <input id="dirSearch" type="search" inputmode="search" autocomplete="off"
-                 autocapitalize="off" spellcheck="false" placeholder="Search dirs (frecency + filesystem)…" />
-          <button id="browseBtn" class="ghost" type="button">Browse</button>
+          <input id="dirSearch" class="dir-input" type="text" enterkeyhint="search" autocomplete="off"
+                 autocapitalize="off" spellcheck="false" aria-label="Directory (type to search)"
+                 placeholder="Search dirs (frecency + filesystem)…" value="~" />
+          <button id="browseBtn" class="ghost browse-btn" type="button" aria-label="Browse folders" title="Browse folders">
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+              <path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />
+            </svg>
+          </button>
         </div>
         <ul id="dirResults" class="results"></ul>
       </div>
+      <div id="favorites" class="chips"></div>
     </section>
 
     <section class="field">

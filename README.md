@@ -4,6 +4,8 @@ A tiny installable iOS PWA that creates `tmux` + Claude Code or OpenCode session
 
 You pick a directory (favorites, frecency search, or browse), an agent (**Claude** or **OpenCode**), for Claude a model (**Opus** or **Fable**), optionally a name and an initial prompt, then tap **Claude** or **Ultracode**, or **OpenCode**.
 
+A line under the title shows how much of the Claude plan (7-day and Fable limits) and the Codex plan (5-hour and weekly) is used; see [Usage limits](#usage-limits).
+
 The session is created here; you attach to a Claude session from the **Claude app** (Remote Control is already on by default in your settings), and to an OpenCode session with `tmux attach` (see [OpenCode](#opencode)).
 
 The initial prompt can also be dictated: tap the mic, speak, and the text is transcribed on this machine and dropped into the prompt for you to edit or launch.
@@ -22,6 +24,7 @@ https://<machine>.<tailnet>.ts.net/    ──► 127.0.0.1:8838  (node server.mj
                                               ├─ GET  /api/dirs?q=    zoxide (frecency) + fd (filesystem)
                                               ├─ GET  /api/browse     drill-down folder picker
                                               ├─ GET  /api/sessions   running tmux sessions
+                                              ├─ GET  /api/usage      Claude + Codex plan usage
                                               ├─ POST /api/launch     tmux new-session + claude or opencode
                                               ├─ POST /api/transcribe       dictated audio -> 202 { id }
                                               └─ GET  /api/transcribe/<id>  processing | done + text | error
@@ -81,11 +84,48 @@ On a screen narrower than 375 px the sessions button shows only the count, so to
 
   The same lookup applies to `claude` (`~/.local/bin/claude`, `~/.claude/local/claude`).
 
+## Usage limits
+
+The line under the title shows how much of each plan is used: **Claude** 7d and Fable (the weekly limits the Claude Code status line shows), and **Codex** 5h and 7d.
+
+Each limit has a thin bar, which turns the accent colour at 75 % and red at 90 % (white in OpenCode's theme, which stays black, white and gray).
+
+A tap on the line shows when each limit resets and how old the numbers are.
+
+The page asks for them on load, every minute while it is open, and when it comes back to the foreground.
+
+`GET /api/usage` reuses an answer for a minute, so each source is read at most once a minute however many pages are open, and never while none is.
+
+- **Claude** — the server runs `~/.claude/fetch-usage.sh`, the script the status line's `PreToolUse` hook runs, then reads the cache it writes, `/tmp/.claude_usage_cache`.
+
+  The script asks Anthropic's OAuth usage endpoint with Claude Code's token, and skips the network while its cache is under a minute old.
+
+  Without the script the server still reads the cache, which the hook keeps fresh while Claude Code is in use.
+- **Codex** — the server starts `codex app-server`, asks `account/rateLimits/read` over its JSON-RPC, and closes its stdin, which ends it: about a second in all, and it is killed if it lingers.
+
+  Codex owns the ChatGPT login and refreshes its token itself.
+
+A failed read keeps the last good numbers on screen, dimmed once they are over 10 minutes old; the tap says why, and the journal gets the same line once per distinct failure.
+
+A provider with nothing to show is left out, and the line is hidden when neither has anything.
+
 ## Directory navigation
 
-- **Favorites** — chips, edit them in `config.json`.
-- **Search** — type any fragment; results come from `zoxide` (ranked by how often you actually `cd` there) merged with a live `fd` filesystem search, so even an obscure subdir you rarely touch is one fuzzy query away.
-- **Browse** — tap to drill down folder by folder when you don't remember the name.
+One field at the top shows the directory the session will start in, and is also the search box.
+
+- **Favorites** — chips under the field; edit them in `config.json`.
+- **Search** — tap the field (its path is selected, so typing replaces it) and type any fragment.
+
+  Results come from `zoxide` (ranked by how often you actually `cd` there) merged with a live `fd` filesystem search, so even an obscure subdir you rarely touch is one fuzzy query away.
+
+  Tap a result, or press Enter for the first one.
+
+  Enter on a typed path (`~/…` or `/…`) that finds nothing takes the path as it is; the launch checks that it exists and is allowed.
+
+  A tap anywhere else, or Escape, ends the search and puts the selected directory back.
+
+  Hiding the keyboard does not, so the results can still be scrolled.
+- **Browse** — the folder button next to the field drills down folder by folder when you don't remember the name.
 
 All directory access is restricted to `allowedRoots` in `config.json` (default `~`).
 
@@ -344,6 +384,9 @@ It needs the graphical session to export them to the manager, which `~/.xprofile
   Left to probe, it also accepts playlists: an uploaded DASH manifest would make it open and decode any local audio or video file it names, and the transcript would come back to the phone.
 - Directory access is confined to `allowedRoots` (default `~`) on the **real** path, so symlinks can't escape.
 - The launcher talks to your normal tmux server (`/tmp/tmux-$(id -u)/default`), so sessions appear in your interactive `tmux ls` too.
+- `GET /api/usage` runs `bash ~/.claude/fetch-usage.sh` and `codex app-server` without a shell and with timeouts.
+
+  It sends the phone percentages, reset times and short error lines, never a token; codex's stderr goes to the journal only.
 - Zero npm dependencies — pure Node standard library.
 
   Dictation runs `ffmpeg`, `ffprobe` and `stt` as child processes, without a shell.
@@ -355,6 +398,7 @@ node --test test/transcribe.test.mjs   # the dictation API (about 20 s)
 node test/browser.mjs                  # the PWA in headless Chromium with a fake microphone (about 45 s)
 node --test test/systemd-scope.test.mjs  # a service stop leaves the tmux server alive; sessions get DISPLAY (about 1 s)
 node --test test/launch.test.mjs       # each agent's command line, through a real tmux (about 1 s)
+node --test test/usage.test.mjs        # the usage line's endpoint, with stand-in sources (about 4 s)
 ```
 
 `launch.test.mjs` runs `server.mjs` with its own `HOME`, `PATH` and tmux socket dir, and fake `claude` and `opencode` binaries that record their arguments.
@@ -362,6 +406,8 @@ node --test test/launch.test.mjs       # each agent's command line, through a re
 It checks each agent's command line (model, Remote Control and the prompt for Claude; only `--prompt` for OpenCode, even when a model is sent), the prompt arriving as one verbatim argument, `/api/config`'s agents, the agent tag in the sessions list, opencode found in `~/.opencode/bin` when it is not on `PATH`, a missing agent and an unknown mode refused, and no mode starting the first one.
 
 It never talks to your tmux server, and it skips itself without `tmux`.
+
+`usage.test.mjs` runs `server.mjs` with stand-ins for both usage sources: a fake fetch script that writes a scratch cache file, and a fake `codex` that speaks app-server's JSON-RPC and logs what it was sent.
 
 `systemd-scope.test.mjs` runs `server.mjs` as a throwaway transient user service with its own tmux socket dir (`TMUX_TMPDIR`) and a fake `claude` on `PATH`, launches one session, stops the service and checks the tmux server survived.
 
@@ -388,6 +434,8 @@ Nothing of the live setup.
 Each test starts its own `server.mjs` on a free port, with a throwaway `config.json`, its own `TMPDIR`, an `STT_CONFIG` that does not exist, and a stand-in `stt`: a small script that asks a `node:http` stub inside the test process what to answer.
 
 Even the real `stt` reached by mistake would stop at "no key" before any network.
+
+Each server's usage sources are paths that do not exist unless the test passes stand-ins, so no test reads a real Claude or Codex account.
 
 One case runs the real `stt` with a throwaway config holding `provider = fake`, which needs no key and never touches the network; it is skipped when `stt` is not on `PATH`.
 
@@ -431,15 +479,27 @@ It checks a reload mid-transcription resuming the job 15 minutes on, one past 30
 
 It checks the agent toggle: in the title in place of "Claude", toggle, title and sessions button on one line from 320 to 430 px, Claude selected first with its modes and the model picker, OpenCode showing only its button without the picker, every colour on screen a shade of gray under OpenCode (with a black status bar), its launch sending no model and its toast pointing at `tmux attach`, stop & send starting OpenCode, and the switch back restoring Claude's colours and keeping the model choice.
 
-Neither covers a real iPhone: Chromium never records AAC, so iOS recorder behaviour (chunk timing, a `stop` event that never fires) still needs a check on the phone.
+It checks the usage line: both providers on one line from 375 to 430 px and on screen at 320, each bar's fill and level, the launch buttons still on screen at 375×667 with four favorites, the tap's reset times, numbers over 10 minutes old dimmed, a provider without limits left out, and the line hidden when there is nothing.
+
+It checks the directory field: the path selected by a tap so typing replaces it, a picked result shown in the field, results kept when the keyboard hides and closed by a tap elsewhere, Enter on a result and on a typed path, Escape, a launch with a query in the field starting in the selected directory, and Browse ending a search.
+
+`usage.test.mjs` checks both sources end to end: the fetch script run and its fresh cache read, app-server sent `initialize`, `initialized` and `account/rateLimits/read` and then its stdin closed, the 5h and 7d labels taken from the window lengths, and one read per source for concurrent requests and within the minute.
+
+It checks failures: a failing script or a logged-out codex keeping the last good numbers with their age and the error (logged once), recovery clearing it, no Fable limit, no script, an unreadable cache, a missing `codex`, one that exits early, and one that hangs and ignores its stdin closing, killed two seconds later.
+
+None of them covers a real iPhone: Chromium never records AAC, so iOS recorder behaviour (chunk timing, a `stop` event that never fires) still needs a check on the phone.
 
 ### Test hooks in the server
 
-Three environment variables let a test run its own server without touching the live service, its config or a provider:
+These environment variables let a test run its own server without touching the live service, its config, a provider or a real account:
 
 - `CLAUDE_LAUNCHER_CONFIG` — the `config.json` to use instead of the one next to `server.mjs`.
 - `CLAUDE_LAUNCHER_STT` — the `stt` command to run (default `stt` from `PATH`), for pointing at a stand-in.
 - `CLAUDE_LAUNCHER_STT_BACKSTOP_MS` — how long one `stt` run may take before the server stops it (default 6 minutes).
+- `CLAUDE_LAUNCHER_CLAUDE_USAGE_FETCH` and `CLAUDE_LAUNCHER_CLAUDE_USAGE_CACHE` — the Claude fetch script and the cache it writes (default `~/.claude/fetch-usage.sh` and `/tmp/.claude_usage_cache`).
+- `CLAUDE_LAUNCHER_CODEX` — the `codex` command (default `codex` from `PATH`).
+- `CLAUDE_LAUNCHER_USAGE_TTL_MS` — how long a usage read is reused (default 1 minute).
+- `CLAUDE_LAUNCHER_CODEX_USAGE_TIMEOUT_MS` — how long `codex app-server` gets to answer (default 15 s).
 
 `STT_CONFIG` belongs to stt itself: the config file it reads instead of `~/.config/stt/config`.
 

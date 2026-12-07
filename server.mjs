@@ -989,6 +989,198 @@ function transcribeWithStt(audio, tag) {
   });
 }
 
+// ---------- usage limits ----------
+// How much of the Claude and Codex plans is used, for the line under the title. This
+// server works none of it out itself. Claude's numbers are the ones the Claude Code
+// status line shows: ~/.claude/fetch-usage.sh asks Anthropic's OAuth usage endpoint
+// and writes them to a cache file. Codex's come from `codex app-server`, which owns
+// the ChatGPT login and refreshes its token. Each source is read at most once a
+// minute, only while a page asks, and a failed read keeps the last good numbers,
+// which the page shows with their age.
+// The overrides exist for tests, which must never reach the real accounts.
+const CLAUDE_USAGE_FETCH = process.env.CLAUDE_LAUNCHER_CLAUDE_USAGE_FETCH || path.join(HOME, '.claude', 'fetch-usage.sh');
+// The path the script writes, not os.tmpdir(). Its lines: 5h %, 7d %, 5h reset, 7d
+// reset, Fable %, Fable reset (ISO times; Fable's two are empty when the endpoint
+// lists no Fable limit).
+const CLAUDE_USAGE_CACHE = process.env.CLAUDE_LAUNCHER_CLAUDE_USAGE_CACHE || '/tmp/.claude_usage_cache';
+const CODEX_BIN = process.env.CLAUDE_LAUNCHER_CODEX || 'codex';
+const USAGE_TTL_MS = Number(process.env.CLAUDE_LAUNCHER_USAGE_TTL_MS) || 60 * 1000;
+// The script's curl gives up after 10 s.
+const CLAUDE_FETCH_TIMEOUT_MS = 15 * 1000;
+// app-server answers in about a second.
+const CODEX_USAGE_TIMEOUT_MS = Number(process.env.CLAUDE_LAUNCHER_CODEX_USAGE_TIMEOUT_MS) || 15 * 1000;
+// app-server exits within milliseconds of its stdin closing; this is for one that doesn't.
+const CODEX_EXIT_GRACE_MS = 2000;
+const CODEX_MAX_OUTPUT = 1 << 20;
+
+function parsePercent(v) {
+  if (v == null || String(v).trim() === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? Math.round(n) : null;
+}
+function parseTime(s) {
+  const t = Date.parse(s || '');
+  return Number.isFinite(t) ? t : null;
+}
+
+// One reader per provider, cached for USAGE_TTL_MS and shared by concurrent requests.
+// `read` resolves with { limits, updatedAt, error }; a read with no limits, or one
+// that rejects, keeps the limits of the last good one.
+function usageSource(id, label, read) {
+  let good = { limits: [], updatedAt: null };
+  let error = null;
+  let readAt = 0;
+  let pending = null;
+  let logged = null;
+  const view = () => ({ id, label, limits: good.limits, updatedAt: good.updatedAt, error });
+  return () => {
+    if (Date.now() - readAt < USAGE_TTL_MS) return Promise.resolve(view());
+    pending ||= read().then((r) => {
+      if (r.limits.length) good = { limits: r.limits, updatedAt: r.updatedAt };
+      error = r.error || null;
+    }, (e) => {
+      error = e.message || String(e);
+    }).then(() => {
+      readAt = Date.now();
+      pending = null;
+      // Once per distinct failure: an open page asks every minute.
+      if (error && error !== logged) console.error(`[usage] ${id}: ${error}`);
+      logged = error;
+      return view();
+    });
+    return pending;
+  };
+}
+
+async function readClaudeUsage() {
+  const script = path.basename(CLAUDE_USAGE_FETCH);
+  let error = null;
+  // The script skips the network while its cache is under a minute old. When it
+  // fails (no token, no network) the cache stays as it was, and its age shows.
+  if (existsSync(CLAUDE_USAGE_FETCH)) {
+    try {
+      await execFileP('bash', [CLAUDE_USAGE_FETCH], { timeout: CLAUDE_FETCH_TIMEOUT_MS });
+    } catch (e) {
+      error = e.killed ? `${script} timed out` : `${script} failed (${e.signal || `status ${e.code}`})`;
+    }
+  }
+  let text;
+  let mtime;
+  try {
+    text = await readFile(CLAUDE_USAGE_CACHE, 'utf8');
+    mtime = (await stat(CLAUDE_USAGE_CACHE)).mtimeMs;
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+    return { limits: [], updatedAt: null, error: error || `no usage cache at ${CLAUDE_USAGE_CACHE}` };
+  }
+  const lines = text.split('\n');
+  const limits = [];
+  const add = (limitId, limitLabel, pct, reset) => {
+    const percent = parsePercent(pct);
+    if (percent !== null) limits.push({ id: limitId, label: limitLabel, percent, resetsAt: parseTime(reset) });
+  };
+  add('seven_day', '7d', lines[1], lines[3]);
+  add('fable', 'Fable', lines[4], lines[5]);
+  if (!limits.length) error ||= `${CLAUDE_USAGE_CACHE} holds no usage`;
+  return { limits, updatedAt: Math.round(mtime), error };
+}
+
+// "5h" for 300 minutes, "7d" for 10080: the window's own length, as Codex reports it.
+function windowLabel(mins) {
+  if (!Number.isInteger(mins) || mins <= 0) return null;
+  if (mins % 1440 === 0) return `${mins / 1440}d`;
+  if (mins % 60 === 0) return `${mins / 60}h`;
+  return `${mins}m`;
+}
+// Codex's own bucket: `primary` is the short window (5 h), `secondary` the weekly one.
+function codexLimits(result) {
+  const snap = (result && result.rateLimitsByLimitId && result.rateLimitsByLimitId.codex) || (result && result.rateLimits);
+  const limits = [];
+  for (const id of ['primary', 'secondary']) {
+    const w = snap && snap[id];
+    const percent = w ? parsePercent(w.usedPercent) : null;
+    if (percent === null) continue;
+    limits.push({
+      id,
+      label: windowLabel(w.windowDurationMins) || (id === 'primary' ? 'short' : 'long'),
+      percent,
+      resetsAt: Number.isFinite(w.resetsAt) ? w.resetsAt * 1000 : null,
+    });
+  }
+  return limits;
+}
+
+// One `codex app-server` per read, spoken to in its JSON-RPC over stdio: initialize,
+// then account/rateLimits/read. Closing stdin ends it.
+function readCodexUsage() {
+  return new Promise((resolve, reject) => {
+    const child = spawn(CODEX_BIN, ['app-server'], { stdio: ['pipe', 'pipe', 'pipe'] });
+    let out = '';
+    let outBytes = 0;
+    let errTail = '';
+    let settled = false;
+    const finish = (err, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.stdin.end();
+      if (child.exitCode === null && child.signalCode === null) {
+        const kill = setTimeout(() => child.kill('SIGKILL'), CODEX_EXIT_GRACE_MS);
+        child.once('close', () => clearTimeout(kill));
+      }
+      if (err) reject(err);
+      else resolve(value);
+    };
+    const timer = setTimeout(() => {
+      finish(new Error(`codex app-server did not answer within ${CODEX_USAGE_TIMEOUT_MS / 1000} s`));
+    }, CODEX_USAGE_TIMEOUT_MS);
+    const send = (msg) => child.stdin.write(JSON.stringify(msg) + '\n');
+    const rpcError = (msg, what) => new Error(`codex: ${String((msg.error && msg.error.message) || what).slice(0, 200)}`);
+    child.on('error', (e) => {
+      finish(new Error(e.code === 'ENOENT' ? `${CODEX_BIN} not found` : `could not run codex: ${e.message}`));
+    });
+    child.stdin.on('error', () => {}); // it died first: 'close' says so
+    // Its log lines are for the journal, not the phone.
+    child.stderr.on('data', (d) => { errTail = (errTail + d).slice(-1000); });
+    child.stdout.on('data', (chunk) => {
+      if (settled) return;
+      outBytes += chunk.length;
+      if (outBytes > CODEX_MAX_OUTPUT) {
+        finish(new Error(`codex app-server printed more than ${CODEX_MAX_OUTPUT >> 20} MB without answering`));
+        return;
+      }
+      out += chunk;
+      let i;
+      while (!settled && (i = out.indexOf('\n')) >= 0) {
+        const line = out.slice(0, i);
+        out = out.slice(i + 1);
+        let msg;
+        try { msg = JSON.parse(line); } catch { continue; }
+        if (msg.id === 1) {
+          if (msg.error) { finish(rpcError(msg, 'initialize failed')); return; }
+          send({ method: 'initialized' });
+          send({ id: 2, method: 'account/rateLimits/read' });
+        } else if (msg.id === 2) {
+          if (msg.error) { finish(rpcError(msg, 'no rate limits')); return; }
+          finish(null, { limits: codexLimits(msg.result), updatedAt: Date.now(), error: null });
+        }
+      }
+    });
+    child.on('close', (code, signal) => {
+      if (settled) return;
+      const last = errTail.trim().split('\n').pop();
+      if (last) console.error(`[usage] codex app-server stderr: ${last.slice(0, 300)}`);
+      finish(new Error(`codex app-server exited (${signal || `status ${code}`}) before answering`));
+    });
+    send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'claude-launcher', title: 'Claude Launcher', version: '1' } } });
+  });
+}
+
+const usageSources = [
+  usageSource('claude', 'Claude', readClaudeUsage),
+  usageSource('codex', 'Codex', readCodexUsage),
+];
+
 // ---------- static files ----------
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -1094,6 +1286,9 @@ const server = http.createServer(async (req, res) => {
       }
       if (p === '/api/sessions' && req.method === 'GET') {
         return sendJSON(res, 200, { sessions: await listSessions() });
+      }
+      if (p === '/api/usage' && req.method === 'GET') {
+        return sendJSON(res, 200, { providers: await Promise.all(usageSources.map((read) => read())) }, { 'Cache-Control': 'no-store' });
       }
       if (p === '/api/launch' && req.method === 'POST') {
         const ct = (req.headers['content-type'] || '').toLowerCase();

@@ -13,6 +13,7 @@ node --check server.mjs
 node --test test/systemd-scope.test.mjs
 node --test test/launch.test.mjs
 node --test test/transcribe.test.mjs
+node --test test/usage.test.mjs
 node test/browser.mjs
 ```
 

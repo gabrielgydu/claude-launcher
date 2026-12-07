@@ -53,11 +53,29 @@ function toast(msg, kind = '') {
 }
 
 // ---------- directory selection ----------
+// One field shows the selected directory and takes a search: typing replaces the
+// path with a query, and picking a result (or a tap anywhere else) puts a path back.
+// An old cached index.html has the path in #selectedDir above a search-only box.
+function dirShownApart() {
+  return !!$('selectedDir');
+}
+function showDir() {
+  const f = $('dirSearch');
+  f.value = state.dir;
+  // Scrolled to the end: the last folder names the directory, the start is ~/…
+  if (document.activeElement !== f) f.scrollLeft = f.scrollWidth;
+}
 function setDir(path) {
   state.dir = path;
-  $('selectedDir').textContent = path;
+  if (dirShownApart()) $('selectedDir').textContent = path;
+  else showDir();
   // reflect active favorite chip
   document.querySelectorAll('.chip').forEach((c) => c.classList.toggle('active', c.dataset.path === path));
+}
+function pickDir(path) {
+  setDir(path);
+  clearResults();
+  $('dirSearch').blur(); // takes the iOS keyboard down
 }
 
 function renderFavorites() {
@@ -69,7 +87,7 @@ function renderFavorites() {
     b.type = 'button';
     b.textContent = f.label;
     b.dataset.path = f.path;
-    b.addEventListener('click', () => { setDir(f.path); clearResults(); });
+    b.addEventListener('click', () => pickDir(f.path));
     wrap.appendChild(b);
   }
 }
@@ -86,23 +104,32 @@ function renderResults(dirs) {
     src.textContent = d.source === 'frecent' ? 'frecent' : d.source === 'filesystem' ? 'fs' : d.source || '';
     li.appendChild(label);
     li.appendChild(src);
-    li.addEventListener('click', () => { setDir(d.label); clearResults(); });
+    li.addEventListener('click', () => pickDir(d.label));
     ul.appendChild(li);
   }
 }
 
 let searchTimer;
 let searchSeq = 0;
+// Closes the results and puts the selected directory back in the field (empties a
+// search-only box).
 function clearResults() {
   searchSeq++; // invalidate any in-flight search so it can't repopulate
+  clearTimeout(searchTimer);
   $('dirResults').innerHTML = '';
-  $('dirSearch').value = '';
+  if (dirShownApart()) $('dirSearch').value = '';
+  else showDir();
+}
+// The field holds a query rather than the selected directory.
+function searching() {
+  return !dirShownApart() && ($('dirSearch').value !== state.dir || $('dirResults').children.length > 0);
 }
 function onSearch() {
   const q = $('dirSearch').value.trim();
   clearTimeout(searchTimer);
   const seq = ++searchSeq;
-  if (!q) { $('dirResults').innerHTML = ''; return; }
+  // Empty, or the selected directory itself: nothing to look for.
+  if (!q || (!dirShownApart() && q === state.dir)) { $('dirResults').innerHTML = ''; return; }
   searchTimer = setTimeout(async () => {
     try {
       const { dirs } = await api('/api/dirs?q=' + encodeURIComponent(q));
@@ -110,6 +137,46 @@ function onSearch() {
       renderResults(dirs);
     } catch (e) { if (seq === searchSeq) toast(esc(e.message), 'err'); }
   }, 180);
+}
+
+// Enter takes the first result, or a typed path as it is (the launch checks that it
+// exists and is allowed); Escape ends the search.
+function onDirKey(e) {
+  if (e.key === 'Escape') { clearResults(); $('dirSearch').blur(); return; }
+  if (e.key !== 'Enter' || dirShownApart()) return;
+  e.preventDefault();
+  const first = $('dirResults').querySelector('li');
+  if (first) { first.click(); return; }
+  const v = $('dirSearch').value.trim();
+  if (/^[~/]/.test(v)) pickDir(v.replace(/(.)\/+$/, '$1'));
+}
+
+function initDirField() {
+  const f = $('dirSearch');
+  f.addEventListener('input', onSearch);
+  f.addEventListener('keydown', onDirKey);
+  if (dirShownApart()) return;
+  // A tap into the field selects the path, so typing replaces it with a query.
+  // Deferred, and again on the tap's mouseup: the browser places its caret after
+  // the focus event, which would undo a selection made inside it.
+  let selectOnUp = false;
+  const selectPath = () => {
+    if (document.activeElement !== f || f.value !== state.dir) return;
+    try { f.setSelectionRange(0, f.value.length); } catch { /* cosmetic only */ }
+  };
+  f.addEventListener('focus', () => { selectOnUp = true; setTimeout(selectPath, 0); });
+  f.addEventListener('mouseup', (e) => {
+    if (!selectOnUp) return;
+    selectOnUp = false;
+    e.preventDefault();
+    selectPath();
+  });
+  f.addEventListener('blur', () => { selectOnUp = false; });
+  // A tap outside the field and its results ends the search. Not on blur: hiding
+  // the iOS keyboard blurs the field, and the results should stay to be scrolled.
+  document.addEventListener('pointerdown', (e) => {
+    if (searching() && !e.target.closest('.search-wrap')) clearResults();
+  }, true);
 }
 
 // ---------- browse modal ----------
@@ -174,6 +241,101 @@ async function openSessions() {
     ul.appendChild(li);
   }
   $('sessionsModal').classList.remove('hidden');
+}
+
+// ---------- usage limits ----------
+// The line under the title: per provider (Claude, Codex) each limit's percentage and
+// a bar, from GET /api/usage, refreshed every minute while the page is visible. A tap
+// shows the reset times and how old the numbers are. The server reads each source
+// at most once a minute, so the refresh costs nothing extra there.
+const USAGE_REFRESH_MS = 60 * 1000;
+// Older numbers (a refresh on the PC keeps failing) are shown dimmed.
+const USAGE_STALE_MS = 10 * 60 * 1000;
+const usage = { providers: [], at: 0, busy: false };
+
+async function refreshUsage() {
+  // Missing from an index.html cached before the usage line.
+  if (!$('usage') || usage.busy) return;
+  usage.busy = true;
+  try {
+    const { providers } = await api('/api/usage', { cache: 'no-store' });
+    usage.providers = Array.isArray(providers) ? providers : [];
+    usage.at = Date.now();
+  } catch { /* the numbers stay on screen; the next refresh tries again */ }
+  finally { usage.busy = false; }
+  // Also after a failure: numbers that have meanwhile grown old get dimmed.
+  renderUsage();
+}
+
+function usageLevel(percent) {
+  return percent >= 90 ? 'high' : percent >= 75 ? 'mid' : 'low';
+}
+function usageStale(p) {
+  return !p.updatedAt || Date.now() - p.updatedAt > USAGE_STALE_MS;
+}
+
+function renderUsage() {
+  const el = $('usage');
+  if (!el) return;
+  const shown = usage.providers.filter((p) => p.limits && p.limits.length);
+  el.hidden = !shown.length;
+  el.innerHTML = shown.map((p) => {
+    const meters = p.limits.map((l) => {
+      const fill = Math.max(0, Math.min(100, Number(l.percent) || 0)) / 100;
+      return `<span class="usage-meter" data-limit="${esc(l.id)}" data-level="${usageLevel(l.percent)}">`
+        + `<span class="usage-text">${esc(l.label)} <span class="usage-pct">${esc(l.percent)}%</span></span>`
+        + `<span class="usage-bar"><span style="transform: scaleX(${fill.toFixed(3)})"></span></span></span>`;
+    }).join('');
+    return `<span class="usage-group${usageStale(p) ? ' stale' : ''}" data-provider="${esc(p.id)}">`
+      + `<span class="usage-name">${esc(p.label)}</span>${meters}</span>`;
+  }).join('');
+}
+
+// "6d 4h", "4h 12m", "12m": the status line's countdown.
+function fmtCountdown(ms) {
+  const m = Math.max(0, Math.floor(ms / 60000));
+  const d = Math.floor(m / 1440);
+  const h = Math.floor((m % 1440) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m % 60}m`;
+  return `${m}m`;
+}
+// "in 4h 12m (16:20)", with the weekday when it is a day or more away.
+function fmtReset(at) {
+  const left = at - Date.now();
+  const clock = new Date(at).toLocaleString([], left >= 24 * 3600 * 1000
+    ? { weekday: 'short', hour: '2-digit', minute: '2-digit' }
+    : { hour: '2-digit', minute: '2-digit' });
+  return `in ${fmtCountdown(left)} (${clock})`;
+}
+function fmtAge(at) {
+  const s = Math.max(0, Math.round((Date.now() - at) / 1000));
+  if (s < 60) return 'updated just now';
+  if (s < 3600) return `updated ${Math.round(s / 60)} min ago`;
+  return `updated ${fmtCountdown(s * 1000)} ago`;
+}
+
+function showUsageDetails() {
+  const lines = usage.providers.map((p) => {
+    const name = `<b>${esc(p.label)}</b>`;
+    if (!p.limits || !p.limits.length) return `${name} unavailable${p.error ? `: ${esc(p.error)}` : ''}`;
+    const limits = p.limits.map((l) => `${esc(l.label)} ${esc(l.percent)}%${l.resetsAt ? `, resets ${esc(fmtReset(l.resetsAt))}` : ''}`);
+    const notes = [p.updatedAt ? fmtAge(p.updatedAt) : null, p.error ? `last refresh failed: ${p.error}` : null].filter(Boolean);
+    return `${name} ${limits.join(' · ')}${notes.length ? `<br><small>${esc(notes.join('; '))}</small>` : ''}`;
+  });
+  if (lines.length) toast(lines.join('<br>'));
+}
+
+function initUsage() {
+  const el = $('usage');
+  if (!el) return;
+  el.addEventListener('click', showUsageDetails);
+  refreshUsage();
+  setInterval(() => { if (document.visibilityState === 'visible') refreshUsage(); }, USAGE_REFRESH_MS);
+  // Timers are throttled or frozen in the background: catch up on return.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && Date.now() - usage.at > USAGE_REFRESH_MS / 2) refreshUsage();
+  });
 }
 
 // ---------- launch ----------
@@ -1157,13 +1319,14 @@ async function init() {
     toast('Cannot reach launcher: ' + esc(e.message), 'err');
   }
   refreshSessions();
+  initUsage();
 
-  $('dirSearch').addEventListener('input', onSearch);
-  $('browseBtn').addEventListener('click', () => openBrowse(state.dir));
+  initDirField();
+  $('browseBtn').addEventListener('click', () => { clearResults(); openBrowse(state.dir); });
   $('browseUp').addEventListener('click', (e) => openBrowse(e.target.dataset.path || '~'));
   $('browseClose').addEventListener('click', () => $('browseModal').classList.add('hidden'));
   $('browseUse').addEventListener('click', () => {
-    setDir(state.browseLabel || state.browseDir);
+    pickDir(state.browseLabel || state.browseDir);
     $('browseModal').classList.add('hidden');
   });
   $('sessionsBtn').addEventListener('click', openSessions);
