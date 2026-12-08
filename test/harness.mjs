@@ -362,6 +362,9 @@ export function baseConfig({ transcription = {} } = {}) {
     host: '127.0.0.1',
     token: null,
     remoteControl: true,
+    // Off: with it on, a launch with a prompt and no name runs `claude -p`, and a test
+    // must never reach the real claude. test/launch.test.mjs turns it on with a fake one.
+    nameFromPrompt: false,
     allowedHosts: ['127.0.0.1', 'localhost'],
     transcription: { enabled: true, maxSeconds: 600, maxBytes: 26214400, ...transcription },
     models: [{ id: 'opus', label: 'Opus' }, { id: 'fable', label: 'Fable' }],

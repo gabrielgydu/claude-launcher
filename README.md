@@ -4,6 +4,8 @@ A tiny installable iOS PWA that creates `tmux` + Claude Code or OpenCode session
 
 You pick a directory (favorites, frecency search, or browse), an agent (**Claude** or **OpenCode**), for Claude a model (**Opus** or **Fable**), optionally a name and an initial prompt, then tap **Claude** or **Ultracode**, or **OpenCode**.
 
+With a prompt and no name, the session is named after the prompt by one Haiku call; see [Session names](#session-names).
+
 A line under the title shows how much of the Claude plan (7-day and Fable limits) and the Codex plan (5-hour and weekly) is used; see [Usage limits](#usage-limits).
 
 The session is created here; you attach to a Claude session from the **Claude app** (Remote Control is already on by default in your settings), and to an OpenCode session with `tmux attach` (see [OpenCode](#opencode)).
@@ -52,6 +54,8 @@ Under systemd the `tmux` call is wrapped in `systemd-run --user --scope` (see [M
 - **Model** selector adds `--model <opus|fable>` (defaults to the first entry in `models`).
 - **Ultracode** button adds `--settings {"ultracode":true}` (xhigh + dynamic workflow orchestration).
 - `--remote-control <name>` names the session so it shows up in the Claude app.
+
+  The name is the one you typed, else one made from the prompt, else the directory's (see [Session names](#session-names)).
 - The initial prompt is written to a temp file and read with `$(cat …)`, so the typed command stays one line and is safe with any quotes/newlines.
 - Each session gets the tmux option `@claude-launcher-agent` (`claude` or `opencode`), which the sessions list shows next to the directory.
 
@@ -85,6 +89,42 @@ On a screen narrower than 375 px the sessions button shows only the count, so th
   Neither there: the launch is refused with "opencode not found…" before any tmux session is made.
 
   The same lookup applies to `claude` (`~/.local/bin/claude`, `~/.claude/local/claude`).
+
+## Session names
+
+A name you type is used as it is: letters, digits, `-` and `_`, anything else turned into `-`, no `-` at either end, at most 40 characters.
+
+A typed name with nothing left after that counts as none.
+
+Leave it empty and give a prompt, and the server asks Haiku for a name for the task, such as `fix-parser-bug`, before it creates the session.
+
+The tmux session and the Remote Control name are the same name.
+
+Without a prompt, or when naming fails, the session takes the directory's name, as before.
+
+A name already in use gets `-2`, `-3`, … either way.
+
+- **The call:** `claude -p --model haiku --output-format json --tools "" --strict-mcp-config --setting-sources "" --no-session-persistence --system-prompt …`, with the prompt on stdin.
+
+  It uses the Claude login this machine already has (no API key in the launcher), runs no tools, hooks or MCP servers, and saves no transcript.
+
+  It runs in an empty private dir (`claude-launcher-name-*` in the temp dir, `0700`, removed afterwards), not in the shared temp dir, because `claude -p` reads settings and files relative to where it runs.
+
+  It takes about 2–3 s, and the page says "Naming the session from the prompt…" until the launch answers.
+- **What is sent:** the first 4000 characters of the prompt, wrapped in `<task>` tags with an instruction never to act on them.
+
+  Every `@` in it becomes a fullwidth `＠`: claude attaches any file an `@path` names, whole, even with no tools, so an `@` would send that file to Anthropic.
+
+  OpenCode sessions are named the same way, so their prompt reaches Anthropic too; set `nameFromPrompt` to `false` if that matters.
+- **The answer:** its first line, lowercased, accents dropped (`citações` → `citacoes`), then the same rules as a typed name, runs of `-` made one, and at most 30 characters, cut between words when that keeps at least half.
+
+  The name comes in the prompt's language.
+- **Failures:** `claude` missing or logged out, an error answer, no usable name, or no answer within 20 s (the process is killed) all fall back to the directory's name.
+
+  Naming can make a launch slower, never make it fail.
+
+  Each launch the prompt names gets one `[name]` line in the journal: the name and how long it took, or why there is none (claude's own reason, such as "Not logged in"); never the prompt.
+- **Off:** `"nameFromPrompt": false` in `config.json` (re-read per request) names sessions after the directory again, and the name field's placeholder says so.
 
 ## Usage limits
 
@@ -326,6 +366,7 @@ Keys:
 
   Off by default; the tailnet is the auth boundary.
 - `remoteControl` — append `--remote-control <name>` (default `true`).
+- `nameFromPrompt` — name a session after its prompt when no name is typed, with one Haiku call (default `true`); see [Session names](#session-names).
 - `transcription` — dictation, see [Dictation](#dictation).
 
 ## Manage
@@ -393,19 +434,31 @@ It needs the graphical session to export them to the manager, which `~/.xprofile
 
   Dictation runs `ffmpeg`, `ffprobe` and `stt` as child processes, without a shell.
 
+  Session naming runs `claude -p` the same way, with the prompt on stdin, never on a command line.
+
 ## Tests
 
 ```bash
 node --test test/transcribe.test.mjs   # the dictation API (about 20 s)
 node test/browser.mjs                  # the PWA in headless Chromium with a fake microphone (about 45 s)
 node --test test/systemd-scope.test.mjs  # a service stop leaves the tmux server alive; sessions get DISPLAY (about 1 s)
-node --test test/launch.test.mjs       # each agent's command line, through a real tmux (about 1 s)
+node --test test/launch.test.mjs       # each agent's command line and session naming, through a real tmux (about 4 s)
 node --test test/usage.test.mjs        # the usage line's endpoint, with stand-in sources (about 4 s)
 ```
 
 `launch.test.mjs` runs `server.mjs` with its own `HOME`, `PATH` and tmux socket dir, and fake `claude` and `opencode` binaries that record their arguments.
 
 It checks each agent's command line (model, Remote Control and the prompt for Claude; only `--prompt` for OpenCode, even when a model is sent), the prompt arriving as one verbatim argument, `/api/config`'s agents, the agent tag in the sessions list, opencode found in `~/.opencode/bin` when it is not on `PATH`, a missing agent and an unknown mode refused, and no mode starting the first one.
+
+Its fake `claude` is also the session namer: started with `-p` it records its arguments and stdin and answers as told (a name, an error answer, garbage, a failure or a hang).
+
+Those cases check that a prompt with no name gives a Haiku-made name to both the tmux session and Remote Control, with exactly one call, and that a config without the key has naming on.
+
+They check what the namer gets: its flags, the prompt on stdin framed in `<task>` tags and never on its command line, at most 4000 characters with no `@` left, and a private working dir that is gone afterwards.
+
+They check that a typed name, no prompt or `nameFromPrompt: false` makes no call, that a typed name with nothing usable counts as none, how an answer becomes a name, and that OpenCode sessions are named too.
+
+They check that every failure falls back to the directory's name with its reason in the journal (logged out the way the real claude reports it, a crash, garbage, an error answer, no usable name), and that a hung namer is killed at the timeout.
 
 It never talks to your tmux server, and it skips itself without `tmux`.
 
@@ -441,7 +494,9 @@ Each server's usage sources are paths that do not exist unless the test passes s
 
 One case runs the real `stt` with a throwaway config holding `provider = fake`, which needs no key and never touches the network; it is skipped when `stt` is not on `PATH`.
 
-`launch.test.mjs` is the only one that reaches `/api/launch`, and it only ever starts its fake agents on its own tmux socket.
+`launch.test.mjs` and `systemd-scope.test.mjs` are the only ones that reach `/api/launch`, and they only ever start fake agents on their own tmux socket.
+
+The test config turns `nameFromPrompt` off, and only `launch.test.mjs` turns it on, with its fake `claude` first on a `PATH` that has no real one, so no test ever asks the real Haiku.
 
 The browser test aborts `/api/launch` at the network layer, and answers it itself where a launch is the point (stop & send, the OpenCode button), and the test config's `allowedRoots` is a scratch dir, so even a stray launch would be refused.
 
@@ -483,6 +538,10 @@ It checks the agent toggle: the title's first word, styled like the rest of it (
 
 It checks the usage line: both providers on one line from 375 to 430 px and on screen at 320, each bar's fill and level, the live config's five short favorites on one row at 375×667 with the launch buttons still on screen, the tap's reset times, numbers over 10 minutes old dimmed, a provider without limits left out, and the line hidden when there is nothing.
 
+It checks that the launch buttons sit 18 px under the model row from 320 to 430 px wide, and 18 px under the prompt for OpenCode.
+
+It checks session names: the name field's placeholder with naming off and on, the "Naming the session from the prompt…" toast for a launch with a prompt and no usable name, staying up past an ordinary toast's 4.5 s until the launch answers, and no such toast for a typed name or an empty prompt.
+
 It checks the directory field: the path selected by a tap so typing replaces it, a picked result shown in the field, results kept when the keyboard hides and closed by a tap elsewhere, Enter on a result and on a typed path, Escape, a launch with a query in the field starting in the selected directory, and Browse ending a search.
 
 `usage.test.mjs` checks both sources end to end: the fetch script run and its fresh cache read, app-server sent `initialize`, `initialized` and `account/rateLimits/read` and then its stdin closed, the 5h and 7d labels taken from the window lengths, and one read per source for concurrent requests and within the minute.
@@ -502,6 +561,7 @@ These environment variables let a test run its own server without touching the l
 - `CLAUDE_LAUNCHER_CODEX` — the `codex` command (default `codex` from `PATH`).
 - `CLAUDE_LAUNCHER_USAGE_TTL_MS` — how long a usage read is reused (default 1 minute).
 - `CLAUDE_LAUNCHER_CODEX_USAGE_TIMEOUT_MS` — how long `codex app-server` gets to answer (default 15 s).
+- `CLAUDE_LAUNCHER_NAMER_TIMEOUT_MS` — how long the Haiku call that names a session may take before it is killed (default 20 s).
 
 `STT_CONFIG` belongs to stt itself: the config file it reads instead of `~/.config/stt/config`.
 

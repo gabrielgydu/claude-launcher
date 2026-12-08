@@ -35,6 +35,9 @@ const state = {
   favorites: [],
   browseDir: '~',
   launching: false,
+  // Whether the server names a session after its prompt when no name is typed. A
+  // server from before that sends nothing, and names it after the directory.
+  nameFromPrompt: false,
 };
 
 // ---------- toast ----------
@@ -43,12 +46,13 @@ const state = {
 // tap or the next toast takes it down (dictation's Retry lives in its own bar).
 let toastTimer;
 let toastSeq = 0; // identifies the toast on screen (see dict.failToast)
-function toast(msg, kind = '') {
+// `ms` 0 keeps it up until the next toast or a tap.
+function toast(msg, kind = '', ms = kind === 'err' ? 6000 : 4500) {
   const t = $('toast');
   t.className = 'toast ' + kind;
   t.innerHTML = msg;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => t.classList.add('hidden'), kind === 'err' ? 6000 : 4500);
+  if (ms) toastTimer = setTimeout(() => t.classList.add('hidden'), ms);
   return ++toastSeq;
 }
 
@@ -371,6 +375,11 @@ async function launch(mode) {
     // at the tap, and the toggle may have moved since.
     const m = state.modes.find((x) => x.id === mode);
     if (agentUsesModels(m ? modeAgent(m) : null)) body.model = state.model;
+    // Naming takes a few seconds (one Haiku call, up to 20 s): say why nothing has
+    // happened yet, until the launch's own toast replaces this one. A name counts
+    // as empty when the server's sanitizeName() leaves nothing of it.
+    const typedName = body.name.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+    if (state.nameFromPrompt && !typedName && body.prompt.trim()) toast('Naming the session from the prompt…', '', 0);
     const r = await api('/api/launch', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1308,6 +1317,8 @@ async function init() {
     state.agents = cfg.agents || [];
     state.models = cfg.models || [];
     state.favorites = cfg.favorites;
+    state.nameFromPrompt = cfg.nameFromPrompt === true;
+    if (!state.nameFromPrompt) $('sessionName').placeholder = 'Session name (auto from directory)';
     renderFavorites();
     renderModels();
     renderAgents();

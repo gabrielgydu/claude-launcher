@@ -84,8 +84,9 @@ try {
   const hour = 3600 * 1000;
   await usageStubs.setCache(claudeCacheLines({ sevenDay: 22, sevenReset: new Date(Date.now() + 73.5 * hour).toISOString(), fable: 80 }));
   await usageStubs.setCodexPlan({ result: codexResult({ primary: 95, primaryResetsAt: Math.round((Date.now() + 2.5 * hour) / 1000), secondary: 15 }) });
+  const config = { ...baseConfig(), modes: [...baseConfig().modes, OPENCODE_MODE] };
   server = await startServer({
-    config: { ...baseConfig(), modes: [...baseConfig().modes, OPENCODE_MODE] },
+    config,
     env: { ...stub.env, ...usageStubs.env },
   });
   const BASE = server.base;
@@ -265,6 +266,15 @@ try {
       const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
       return r.top >= 0 && r.bottom <= window.innerHeight && (hit === b || b.contains(hit));
     })));
+  }
+  // The launch buttons follow the field above them at the shell's 18 px gap, at
+  // any height: pinned to the bottom they left a hole above them on a tall phone.
+  const gapAbove = (sel) => page.evaluate((s) => Math.round(document.querySelector('.launch').getBoundingClientRect().top
+    - document.querySelector(s).getBoundingClientRect().bottom), sel);
+  for (const [w, h] of [[430, 932], [390, 844], [320, 568]]) {
+    await page.setViewportSize({ width: w, height: h });
+    const gap = await gapAbove('#modelField');
+    check(`at ${w}x${h} the launch buttons sit 18 px under the model row`, gap === 18, `${gap} px`);
   }
   await page.setViewportSize({ width: 390, height: 844 });
   await page.evaluate(() => toast('Some unrelated error', 'err'));
@@ -626,6 +636,8 @@ try {
   await page.click('#agentToggle');
   check('OpenCode: only its mode, no model row', (await modeIds()) === 'opencode' && !(await page.isVisible('#modelField')),
     await modeIds());
+  const ocGap = await gapAbove('#promptField');
+  check('OpenCode: its button sits 18 px under the prompt', ocGap === 18, `${ocGap} px`);
   check('a tap on the word made the title "OpenCode Launcher"', (await title()) === 'OpenCode Launcher'
     && (await page.getAttribute('#agentToggle', 'aria-label')) === 'Agent: OpenCode. Tap for Claude', JSON.stringify(await title()));
   // Waited for: the mic button eases its colours over 0.2 s.
@@ -803,6 +815,56 @@ try {
   check('the folder picked in Browse shows in the field', (await selectedDir()) === '~/picked' && (await dirValue()) === '~/picked');
   await page.unroute('**/api/dirs?*');
   await page.unroute('**/api/browse?*');
+
+  // ---------- (n) session names from the prompt ----------
+  console.log('\n(n) session names from the prompt');
+  const namePlaceholder = () => page.getAttribute('#sessionName', 'placeholder');
+  check('off in the config: the name field says the directory names it',
+    (await namePlaceholder()) === 'Session name (auto from directory)', await namePlaceholder());
+  await server.writeConfig({ ...config, nameFromPrompt: true });
+  await page.reload();
+  await page.waitForSelector('.mode-btn');
+  check('on: the name field says the prompt names it',
+    (await namePlaceholder()) === 'Session name (auto from prompt)', await namePlaceholder());
+  // Each launch is held until released, as a slow Haiku call would hold it.
+  const held = [];
+  await page.route('**/api/launch', (route) => {
+    const body = route.request().postDataJSON();
+    held.push(() => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ...launchReply(body), session: 'named-by-haiku' }) }));
+  });
+  const launchHeld = async (name, prompt) => {
+    await page.fill('#sessionName', name);
+    await page.fill('#prompt', prompt);
+    const before = held.length;
+    await page.click('.mode-btn[data-mode="normal"]');
+    await waitFor(() => held.length === before + 1, { timeout: 3000 });
+    const shown = await toastText();
+    held[before]();
+    await waitFor(launchEnabled, { timeout: 3000 });
+    return shown;
+  };
+  await page.fill('#sessionName', '');
+  await page.fill('#prompt', 'Fix the parser');
+  await page.click('.mode-btn[data-mode="normal"]');
+  check('no name and a prompt: the page says it is naming the session',
+    await waitFor(async () => /Naming the session from the prompt/.test(await toastText()), { timeout: 3000 }), JSON.stringify(await toastText()));
+  await page.waitForTimeout(5000); // past the 4.5 s an ordinary toast stays
+  check('and says so until the launch answers', /Naming the session from the prompt/.test(await toastText()), JSON.stringify(await toastText()));
+  held[0]();
+  check('the launch answer replaces it', await waitFor(async () => /Started.*named-by-haiku/.test(await toastText()), { timeout: 3000 }),
+    JSON.stringify(await toastText()));
+  await waitFor(launchEnabled, { timeout: 3000 });
+  const typed = await launchHeld('mine', 'Fix the parser');
+  check('a typed name: no naming toast', !/Naming/.test(typed), JSON.stringify(typed));
+  const noPrompt = await launchHeld('', '  ');
+  check('no prompt: no naming toast', !/Naming/.test(noPrompt), JSON.stringify(noPrompt));
+  const unusable = await launchHeld('!!!', 'Fix the parser');
+  check('a name with nothing usable in it counts as none, as on the server', /Naming/.test(unusable), JSON.stringify(unusable));
+  await page.unroute('**/api/launch');
+  await page.fill('#sessionName', '');
+  await page.fill('#prompt', '');
+  await page.click('#toast').catch(() => {});
+  await server.writeConfig(config);
 
   // ---------- (k) an old cached index.html next to this app.js ----------
   console.log('\n(k) old HTML with the new script still launches');
