@@ -32,6 +32,10 @@
          until a provider reports; a tap shows the reset times and the data's age. -->
     <button id="usage" class="usage" type="button" hidden></button>
 
+    <!-- On a touch screen, takes the spare height so everything below sits within
+         reach of a thumb; collapses while typing (style.css, "thumb reach"). -->
+    <div class="reach-spacer" aria-hidden="true"></div>
+
     <section class="field" id="dirField">
       <!-- One field for the directory: it shows the selected one, and typing in it
            searches (frecency + filesystem). A tap elsewhere puts the selection back. -->

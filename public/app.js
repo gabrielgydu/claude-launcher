@@ -56,6 +56,40 @@ function toast(msg, kind = '', ms = kind === 'err' ? 6000 : 4500) {
   return ++toastSeq;
 }
 
+// ---------- thumb reach ----------
+// data-typing on <html> while a text field has focus, which on a phone means the
+// keyboard is up: style.css then packs the page at the top (see "thumb reach").
+// A field focused by a tap gets it only once that tap is over. Its mousedown gives
+// the focus, and moving the field before its mouseup and click would send those to
+// whatever slid under the finger: the path would not be selected, say.
+function initThumbReach() {
+  const root = document.documentElement;
+  let pressed = false; // a mousedown whose mouseup has not come yet
+  let deferred = null;
+  const typing = () => {
+    const a = document.activeElement;
+    return !!(a && a.matches('input, textarea'));
+  };
+  const set = () => {
+    clearTimeout(deferred);
+    deferred = null;
+    if (typing()) root.dataset.typing = '';
+  };
+  document.addEventListener('mousedown', () => { pressed = true; }, true);
+  document.addEventListener('mouseup', () => {
+    pressed = false;
+    // After the click this mouseup is about to dispatch.
+    if (deferred) { clearTimeout(deferred); deferred = setTimeout(set, 0); }
+  }, true);
+  document.addEventListener('focusin', () => {
+    // A mouseup that never comes (the finger slid off) must not leave it unset.
+    if (pressed) { clearTimeout(deferred); deferred = setTimeout(set, 600); } else set();
+  });
+  // Leaving a field only ever unsets it, and at once: style.css waits before the
+  // page moves. Checked after the focus has landed, so field to field keeps it.
+  document.addEventListener('focusout', () => setTimeout(() => { if (!typing()) delete root.dataset.typing; }, 0));
+}
+
 // ---------- directory selection ----------
 // One field shows the selected directory and takes a search: typing replaces the
 // path with a query, and picking a result (or a tap anywhere else) puts a path back.
@@ -1331,6 +1365,7 @@ async function init() {
   initUsage();
 
   initDirField();
+  initThumbReach();
   $('browseBtn').addEventListener('click', () => { clearResults(); openBrowse(state.dir); });
   $('browseUp').addEventListener('click', (e) => openBrowse(e.target.dataset.path || '~'));
   $('browseClose').addEventListener('click', () => $('browseModal').classList.add('hidden'));

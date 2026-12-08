@@ -816,6 +816,73 @@ try {
   await page.unroute('**/api/dirs?*');
   await page.unroute('**/api/browse?*');
 
+  // ---------- (r) thumb reach ----------
+  console.log('\n(r) thumb reach: the fields sit low until a field has focus');
+  await page.click('#toast').catch(() => {});
+  await page.evaluate(() => document.activeElement && document.activeElement.blur());
+  const reach = () => page.evaluate(() => {
+    const r = (sel) => document.querySelector(sel).getBoundingClientRect();
+    return {
+      spacer: Math.round(r('.reach-spacer').height),
+      usageToDir: Math.round(r('#dirField').top - r('#usage').bottom),
+      belowLaunch: Math.round(innerHeight - r('.launch').bottom),
+    };
+  });
+  check('the touch context matches (pointer: coarse)', await page.evaluate(() => matchMedia('(pointer: coarse)').matches));
+  const spacerAt = {};
+  for (const [w, h] of [[430, 932], [390, 844], [375, 667]]) {
+    await page.setViewportSize({ width: w, height: h });
+    const m = (await waitFor(async () => { const v = await reach(); return v.belowLaunch === 24 && v; }, { timeout: 2000 })) || (await reach());
+    spacerAt[h] = m.spacer;
+    check(`at ${w}x${h} the launch buttons sit at the bottom, the spare height above the fields`,
+      m.belowLaunch === 24 && m.spacer > 0 && m.usageToDir === 18 + m.spacer, JSON.stringify(m));
+  }
+  check('the space grows with the screen', spacerAt[932] > spacerAt[844] && spacerAt[844] > spacerAt[667], JSON.stringify(spacerAt));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.click('#prompt');
+  check('a tap into a low field focuses it, and then the page packs at the top',
+    (await page.evaluate(() => document.activeElement.id)) === 'prompt'
+    && await waitFor(async () => (await reach()).spacer === 0, { timeout: 1000 }), JSON.stringify(await reach()));
+  await page.evaluate(() => document.activeElement.blur());
+  await waitFor(async () => (await reach()).spacer > 0, { timeout: 2000 });
+  await page.focus('#prompt'); // the way a hardware keyboard's Tab would
+  const focused = await reach();
+  check('a field with focus (the keyboard up) packs the page at the top at once',
+    focused.spacer === 0 && focused.usageToDir === 18, JSON.stringify(focused));
+  await page.click('#modelSelect button[data-model="fable"]');
+  check('a tap that takes the focus from the field lands on what was under the finger',
+    (await page.$eval('#modelSelect button.active', (b) => b.dataset.model)) === 'fable');
+  check('then the space comes back', await waitFor(async () => (await reach()).spacer > 0, { timeout: 2000 }));
+  await page.click('#modelSelect button[data-model="opus"]');
+  await page.route('**/api/dirs?*', (route) => route.fulfill({
+    status: 200, contentType: 'application/json',
+    body: JSON.stringify({ dirs: [{ path: '/s/dev/proj', label: '~/dev/proj', source: 'frecent' }] }),
+  }));
+  await page.click('#dirSearch');
+  await page.keyboard.type('proj');
+  await waitFor(async () => (await resultCount()) === 1, { timeout: 3000 });
+  await page.evaluate(() => document.getElementById('dirSearch').blur()); // the keyboard hidden
+  await page.waitForTimeout(600);
+  check('open search results keep it packed with the keyboard gone', (await reach()).spacer === 0, JSON.stringify(await reach()));
+  await page.click('#prompt'); // a tap elsewhere ends the search
+  await page.evaluate(() => document.activeElement.blur());
+  check('and it comes back once they close', await waitFor(async () => (await reach()).spacer > 0, { timeout: 2000 }));
+  await page.unroute('**/api/dirs?*');
+  // A mouse and no touch screen: nothing to reach for, so no spacer.
+  const desk = await browser.newContext({ serviceWorkers: 'block', viewport: { width: 390, height: 844 } });
+  await desk.route('**/api/launch', (route) => { launchCalls++; route.abort(); });
+  const dp = await desk.newPage();
+  await dp.goto(BASE + '/');
+  await dp.waitForSelector('#usage:not([hidden])', { timeout: 5000 }).catch(() => {});
+  const deskM = await dp.evaluate(() => ({
+    coarse: matchMedia('(pointer: coarse)').matches,
+    spacer: getComputedStyle(document.querySelector('.reach-spacer')).display,
+    usageToDir: Math.round(document.getElementById('dirField').getBoundingClientRect().top - document.getElementById('usage').getBoundingClientRect().bottom),
+  }));
+  check('a mouse and no touch: no spacer, the page packed at the top',
+    !deskM.coarse && deskM.spacer === 'none' && deskM.usageToDir === 18, JSON.stringify(deskM));
+  await desk.close();
+
   // ---------- (n) session names from the prompt ----------
   console.log('\n(n) session names from the prompt');
   const namePlaceholder = () => page.getAttribute('#sessionName', 'placeholder');

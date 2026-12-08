@@ -109,6 +109,31 @@ html, body {
   .top h1 { font-size: 20px; }
 }
 
+/* ---------- thumb reach ----------
+   On a touch screen the title row and the usage line stay at the top, and
+   everything else sits at the bottom, where a thumb reaches: the spacer takes
+   whatever height is spare, so the space grows with the screen and is nothing on
+   a short one. While a field has focus (the keyboard is up) or search results are
+   open, it collapses and the page packs at the top, so the field, its results
+   and the keyboard don't overlap. Nothing moves while a tap is under way, or the
+   rest of the tap would land on whatever moved under the finger: app.js sets
+   data-typing only once the tap that focused a field is over, and the spacer
+   grows back only after a short delay. */
+.reach-spacer { display: none; }
+@media (pointer: coarse) {
+  .reach-spacer {
+    display: block;
+    flex: 1 1 0;
+    margin-top: -18px; /* cancels the shell's gap, so an empty spacer adds none */
+    transition: flex-grow 0.25s ease 0.15s;
+  }
+  :root[data-typing] .reach-spacer,
+  .app:has(.results:not(:empty)) > .reach-spacer {
+    flex-grow: 0;
+    transition: none;
+  }
+}
+
 .field { display: flex; flex-direction: column; gap: 10px; }
 
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -238,8 +263,9 @@ button:active { transform: scale(0.98); }
 .results li .src { font-family: -apple-system, sans-serif; font-size: 11px; color: var(--dim); margin-left: auto; text-transform: uppercase; letter-spacing: 0.05em; }
 .results li .src.frecent { color: var(--accent); }
 
-/* The launch buttons follow the model row at the shell's usual gap; spare height
-   stays below them rather than opening a hole above them. */
+/* The launch buttons follow the model row at the shell's usual gap: spare height
+   goes to the thumb-reach spacer above the fields, or below the buttons, never
+   between them and the model row. */
 /* row-reverse: DOM order is Claude then Ultracode, so reversing puts Ultracode
    on the left and Claude on the right without reordering config/DOM. */
 .mode-buttons { display: flex; flex-direction: row-reverse; gap: 12px; }
@@ -463,6 +489,8 @@ button:active { transform: scale(0.98); }
 @media (prefers-reduced-motion: reduce) {
   .prompt-field[data-dictation="recording"] .mic-btn::after { animation: none; opacity: 0.6; }
   .dictate-dot { animation: none; }
+  /* The page still waits before it moves, so a tap lands where it was aimed. */
+  .reach-spacer { transition-duration: 0s; }
   /* A spinner is the only progress signal here, so slow it rather than stop it. */
   .mic-spinner, .dictate-spinner { animation-duration: 2s !important; }
 }

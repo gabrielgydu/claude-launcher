@@ -151,6 +151,20 @@ A failed read keeps the last good numbers on screen, dimmed once they are over 1
 
 A provider with nothing to show is left out, and the line is hidden when neither has anything.
 
+## One-handed layout
+
+On a touch screen the title row and the usage line stay at the top, and everything else (directory, name, prompt, model, launch buttons) sits at the bottom, within reach of a thumb.
+
+The space between them is whatever height is spare, so it grows with the screen and is nothing on a short one.
+
+While a text field has focus, which on a phone means the keyboard is up, the space goes and the page packs at the top, so the field and the search results stay above the keyboard; open search results keep it packed after the keyboard hides.
+
+It comes back when the field loses focus, after a short pause, so a tap that ends the typing lands on what was under the finger before anything moves.
+
+A tap into a field moves the page only once the tap is over, for the same reason.
+
+With a mouse and no touch screen the page stays packed at the top.
+
 ## Directory navigation
 
 One field at the top shows the directory the session will start in, and is also the search box.
@@ -539,6 +553,8 @@ It checks the agent toggle: the title's first word, styled like the rest of it (
 It checks the usage line: both providers on one line from 375 to 430 px and on screen at 320, each bar's fill and level, the live config's five short favorites on one row at 375×667 with the launch buttons still on screen, the tap's reset times, numbers over 10 minutes old dimmed, a provider without limits left out, and the line hidden when there is nothing.
 
 It checks that the launch buttons sit 18 px under the model row from 320 to 430 px wide, and 18 px under the prompt for OpenCode.
+
+It checks the one-handed layout: the launch buttons at the bottom with the spare height above the fields from 375 to 430 px tall, growing with the screen; a tap into a field focusing it before the page packs at the top; a tap that takes the focus away landing on its button; the space back after that; open search results keeping it packed; and no spacer without a touch screen.
 
 It checks session names: the name field's placeholder with naming off and on, the "Naming the session from the prompt…" toast for a launch with a prompt and no usable name, staying up past an ordinary toast's 4.5 s until the launch answers, and no such toast for a typed name or an empty prompt.
 
