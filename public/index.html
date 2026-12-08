@@ -17,16 +17,12 @@
 <body>
   <main class="app">
     <header class="top">
-      <div class="brand">
-        <!-- Shown when config.json has modes for more than one agent (Claude,
-             OpenCode), as the first word of the title in place of "Claude": picks
-             which agent's launch buttons show, whether the model row applies, and
-             the theme (OpenCode's is black, white and gray). -->
-        <div id="agentField" class="agent-toggle" hidden>
-          <div id="agentSelect" class="segmented" role="group" aria-label="Agent"></div>
-        </div>
-        <h1><span class="title-agent">Claude </span>Launcher</h1>
-      </div>
+      <!-- The title's first word names the agent. With modes for more than one
+           agent in config.json (Claude, OpenCode) it is #agentToggle, plain text
+           that a tap moves to the next agent: that picks which launch buttons
+           show, whether the model row applies, and the theme (OpenCode's is
+           black, white and gray). Otherwise it is the fixed "Claude". -->
+      <h1><button id="agentToggle" class="agent-word" type="button" hidden></button><span class="title-agent">Claude</span> Launcher</h1>
       <button id="sessionsBtn" class="ghost" title="Running sessions">
         <span id="sessionsCount" class="count">0</span><span class="sessions-word"> sessions</span>
       </button>

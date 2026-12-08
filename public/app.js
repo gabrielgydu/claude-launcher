@@ -414,22 +414,17 @@ function agentUsesModels(id) {
 
 // Also renders the launch buttons, through setAgent().
 function renderAgents() {
-  // An old cached index.html has no toggle: every mode's button is shown instead.
-  const field = $('agentField');
-  if (field) {
-    const wrap = $('agentSelect');
-    wrap.innerHTML = '';
-    field.hidden = state.agents.length < 2;
-    for (const a of state.agents) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.dataset.agent = a.id;
-      b.textContent = a.label;
-      b.addEventListener('click', () => setAgent(a.id));
-      wrap.appendChild(b);
-    }
+  // An old cached index.html has no toggle (or the earlier pill, which this
+  // script leaves hidden): every mode's button is shown instead.
+  const toggle = $('agentToggle');
+  if (toggle) {
+    toggle.hidden = state.agents.length < 2;
+    toggle.onclick = () => {
+      const i = state.agents.findIndex((a) => a.id === state.agent);
+      setAgent(state.agents[(i + 1) % state.agents.length].id);
+    };
   }
-  setAgent(field && state.agents[0] ? state.agents[0].id : null);
+  setAgent(toggle && state.agents[0] ? state.agents[0].id : null);
 }
 
 function setAgent(id) {
@@ -438,11 +433,14 @@ function setAgent(id) {
   document.documentElement.dataset.agent = id || 'claude';
   const chrome = document.querySelector('meta[name="theme-color"]');
   if (chrome) chrome.content = getComputedStyle(document.documentElement).getPropertyValue('--chrome').trim();
-  document.querySelectorAll('#agentSelect button').forEach((b) => {
-    const on = b.dataset.agent === id;
-    b.classList.toggle('active', on);
-    b.setAttribute('aria-pressed', on ? 'true' : 'false');
-  });
+  const toggle = $('agentToggle');
+  const i = state.agents.findIndex((a) => a.id === id);
+  if (toggle && i >= 0) {
+    const next = state.agents[(i + 1) % state.agents.length];
+    toggle.textContent = state.agents[i].label;
+    toggle.dataset.agent = id;
+    toggle.setAttribute('aria-label', `Agent: ${state.agents[i].label}. Tap for ${next.label}`);
+  }
   syncModelField();
   renderModes();
   updateSendLabel();

@@ -85,14 +85,25 @@ html, body {
 /* A font wider than measured truncates the title rather than run it under the
    sessions button. */
 .top h1 { font-size: 22px; font-weight: 700; margin: 0; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-.brand { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .top #sessionsBtn { flex: none; padding: 10px 11px; }
-/* The pill is the title's first word: "Claude" goes while it shows. */
-.brand:has(> #agentField:not([hidden])) .title-agent { display: none; }
-.agent-toggle { flex: none; }
-.agent-toggle .segmented { padding: 3px; gap: 2px; border-radius: 999px; }
-.agent-toggle .segmented button { padding: 6px 8px; font-size: 13px; border-radius: 999px; white-space: nowrap; }
-/* Pill, title and "17 sessions" need about 335 px: narrower, the count alone. */
+/* The agent toggle is the title's first word and looks like the rest of it:
+   no fill, no border, the h1's font. The fixed "Claude" goes while it shows. */
+.agent-word {
+  font: inherit;
+  letter-spacing: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.agent-word:active { transform: none; opacity: 0.6; }
+.agent-word:not([hidden]) + .title-agent { display: none; }
+/* "OpenCode Launcher" and "17 sessions" need about 330 px: narrower, the count alone. */
 @media (max-width: 374px) {
   .sessions-word { display: none; }
   .top h1 { font-size: 20px; }

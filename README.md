@@ -57,7 +57,9 @@ Under systemd the `tmux` call is wrapped in `systemd-run --user --scope` (see [M
 
 ## OpenCode
 
-With more than one agent in `config.json`, a **Claude | OpenCode** toggle takes the place of "Claude" in the title: **[Claude | OpenCode] Launcher**.
+With more than one agent in `config.json`, the title's first word names the agent and switches it: tap **Claude** in **Claude Launcher** and the title becomes **OpenCode Launcher**; tap **OpenCode** to go back.
+
+The word looks like the rest of the title, with no pill or border around it.
 
 Choosing OpenCode hides the model picker and the Claude buttons and shows the **OpenCode** button; **▶** (stop & send) then starts OpenCode too.
 
@@ -67,7 +69,7 @@ Only the recording red stays, so a live microphone is never mistaken for an idle
 
 The page always opens on the first agent (Claude).
 
-On a screen narrower than 375 px the sessions button shows only the count, so toggle, title and button keep to one line.
+On a screen narrower than 375 px the sessions button shows only the count, so the title and the button keep to one line.
 
 - **Model:** opencode starts on the model you used last in it, and `alt+p` in the TUI switches.
 
@@ -475,11 +477,11 @@ It checks the recording UI (timer, level meter, launch buttons disabled), the dr
 
 It checks a failure kept in the bar (launch buttons usable and uncovered at 390×844 and 375×667, surviving other toasts), Retry re-sending the same recording, a new recording or Discard replacing it, and Retry left out for a too-short clip, 503, 413 and 415 but kept for 429, 502 and network errors.
 
-It checks a reload mid-transcription resuming the job 15 minutes on, one past 30 minutes reported as expired, Cancel freeing the page from a hung poll with Retry then waiting on the same job, a failed first poll after a long suspend not ending the dictation, a new recording dropping an old pending id, an old cached `index.html` still giving working launch buttons (every mode's, when it predates the agent toggle), and no console errors.
+It checks a reload mid-transcription resuming the job 15 minutes on, one past 30 minutes reported as expired, Cancel freeing the page from a hung poll with Retry then waiting on the same job, a failed first poll after a long suspend not ending the dictation, a new recording dropping an old pending id, an old cached `index.html` still giving working launch buttons (every mode's, when it predates the agent toggle or has the earlier pill), and no console errors.
 
-It checks the agent toggle: in the title in place of "Claude", toggle, title and sessions button on one line from 320 to 430 px, Claude selected first with its modes and the model picker, OpenCode showing only its button without the picker, every colour on screen a shade of gray under OpenCode (with a black status bar), its launch sending no model and its toast pointing at `tmux attach`, stop & send starting OpenCode, and the switch back restoring Claude's colours and keeping the model choice.
+It checks the agent toggle: the title's first word, styled like the rest of it (no fill, border or padding, the h1's font and colour), "Claude Launcher" and "OpenCode Launcher" each on one line with the sessions button from 320 to 430 px, a tap switching the agent and another switching it back, Claude selected first with its modes and the model picker, OpenCode showing only its button without the picker, every colour on screen a shade of gray under OpenCode (with a black status bar), its launch sending no model and its toast pointing at `tmux attach`, stop & send starting OpenCode, and the switch back restoring Claude's colours and keeping the model choice.
 
-It checks the usage line: both providers on one line from 375 to 430 px and on screen at 320, each bar's fill and level, the launch buttons still on screen at 375×667 with four favorites, the tap's reset times, numbers over 10 minutes old dimmed, a provider without limits left out, and the line hidden when there is nothing.
+It checks the usage line: both providers on one line from 375 to 430 px and on screen at 320, each bar's fill and level, the live config's five short favorites on one row at 375×667 with the launch buttons still on screen, the tap's reset times, numbers over 10 minutes old dimmed, a provider without limits left out, and the line hidden when there is nothing.
 
 It checks the directory field: the path selected by a tap so typing replaces it, a picked result shown in the field, results kept when the keyboard hides and closed by a tap elsewhere, Enter on a result and on a typed path, Escape, a launch with a query in the field starting in the selected directory, and Browse ending a search.
 
