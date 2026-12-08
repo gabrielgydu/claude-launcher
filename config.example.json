@@ -14,13 +14,11 @@
     {
       "id": "normal",
       "label": "Claude",
-      "subtitle": "standard session",
       "args": []
     },
     {
       "id": "ultracode",
       "label": "Ultracode",
-      "subtitle": "xhigh + workflow orchestration",
       "args": ["--settings", "{\"ultracode\":true}"]
     },
     {
