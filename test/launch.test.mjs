@@ -145,13 +145,69 @@ exec sleep 600
     assert.deepEqual(r.argv, ['opencode']);
   });
 
-  await t.test('sessions name the agent they were launched with', async () => {
+  await t.test('sessions list a window each, with the agent it was launched with', async () => {
     await tmux('new-session', '-d', '-s', 'by-hand', '-c', work, 'sleep 600');
     const { sessions } = await (await fetch(server.base + '/api/sessions')).json();
-    const agentOf = (name) => (sessions.find((s) => s.name === name) || {}).agent;
-    assert.equal(agentOf('cl'), 'claude', JSON.stringify(sessions));
-    assert.equal(agentOf('oc'), 'opencode');
-    assert.equal(agentOf('by-hand'), null); // not started here
+    const named = (name) => sessions.find((s) => s.name === name) || {};
+    assert.equal(named('cl').agent, 'claude', JSON.stringify(sessions));
+    assert.equal(named('oc').agent, 'opencode');
+    assert.equal(named('cl').session, 'work'); // the directory's session
+    assert.match(named('cl').target, /^work:\d+$/);
+    const hand = sessions.find((s) => s.session === 'by-hand');
+    assert.ok(hand && hand.name, JSON.stringify(sessions)); // no launch name: the window's own
+    assert.equal(hand.agent, null); // not started here
+  });
+
+  // The tmux side of a launch: the session, its start directory, a window's options.
+  const sessionPath = async (session) => (await tmux('display', '-p', '-t', `=${session}:`, '#{session_path}')).stdout.trim();
+  const windowsOf = async (session) => (await tmux('list-windows', '-t', `=${session}`, '-F', '#{window_id}')).stdout.split('\n').filter(Boolean);
+  const windowOption = async (target, option) => (await tmux('show-options', '-wqv', '-t', '=' + target, option)).stdout.trim();
+
+  await t.test('launches in one directory open a window each in its session', async () => {
+    const before = (await windowsOf('work')).length;
+    const a = await launch({ name: 'win-a', mode: 'normal' });
+    const b = await launch({ name: 'win-b', mode: 'opencode' });
+    assert.equal(a.status, 200, JSON.stringify(a.json));
+    assert.equal(b.status, 200, JSON.stringify(b.json));
+    // 'work', not 'by-hand', which starts in the same directory: the sessionizer's name wins.
+    assert.match(a.json.target, /^work:\d+$/);
+    assert.match(b.json.target, /^work:\d+$/);
+    assert.notEqual(a.json.target, b.json.target);
+    assert.equal((await windowsOf('work')).length, before + 2);
+    assert.equal(await windowOption(a.json.target, '@claude-launcher-name'), 'win-a');
+    assert.equal(await windowOption(a.json.target, '@claude-launcher-agent'), 'claude');
+    assert.equal(await windowOption(b.json.target, '@claude-launcher-name'), 'win-b');
+    assert.equal(await windowOption(b.json.target, '@claude-launcher-agent'), 'opencode');
+  });
+
+  await t.test('another directory gets a session of its own, named like the sessionizer names it', async () => {
+    const other = path.join(server.dir, 'my.project');
+    await mkdir(other);
+    const r = await launch({ name: 'elsewhere', mode: 'normal', dir: other });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.match(r.json.target, /^my_project:\d+$/); // tmux refuses '.' in a name
+    assert.equal(await sessionPath('my_project'), other);
+    assert.equal((await windowsOf('my_project')).length, 1);
+    const again = await launch({ name: 'elsewhere-too', mode: 'normal', dir: other });
+    assert.match(again.json.target, /^my_project:\d+$/);
+    assert.equal((await windowsOf('my_project')).length, 2);
+  });
+
+  await t.test('a session named like the directory but started elsewhere is left alone', async () => {
+    const twin = path.join(server.dir, 'nested', 'work');
+    await mkdir(twin, { recursive: true });
+    const r = await launch({ name: 'twin', mode: 'normal', dir: twin });
+    assert.equal(r.status, 200, JSON.stringify(r.json));
+    assert.match(r.json.target, /^work-2:\d+$/);
+    assert.equal(await sessionPath('work-2'), twin);
+  });
+
+  await t.test('a launch name is never given to two windows', async () => {
+    const a = await launch({ name: 'same', mode: 'normal' });
+    const b = await launch({ name: 'same', mode: 'normal' });
+    assert.equal(a.json.session, 'same');
+    assert.equal(b.json.session, 'same-2');
+    assert.deepEqual(b.argv.slice(-2), ['--remote-control', 'same-2']);
   });
 
   await t.test('opencode off PATH is found where its installer puts it', async () => {
@@ -166,11 +222,12 @@ exec sleep 600
   });
 
   await t.test('a missing agent is refused before tmux is touched', async () => {
-    const before = (await tmux('list-sessions', '-F', '#{session_name}')).stdout.split('\n').filter(Boolean);
+    const panes = async () => (await tmux('list-panes', '-a', '-F', '#{pane_id}')).stdout.split('\n').filter(Boolean);
+    const before = await panes();
     const r = await launch({ name: 'oc-gone', mode: 'opencode' });
     assert.equal(r.status, 400);
     assert.equal(r.json.error, 'opencode not found on PATH or in ~/.opencode/bin/opencode');
-    const after = (await tmux('list-sessions', '-F', '#{session_name}')).stdout.split('\n').filter(Boolean);
+    const after = await panes();
     assert.deepEqual(after, before);
   });
 

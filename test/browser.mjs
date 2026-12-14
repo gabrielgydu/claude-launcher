@@ -486,7 +486,7 @@ try {
   const launches = [];
   // What the server answers for each agent.
   const launchReply = (body) => (body.mode === 'opencode'
-    ? { ok: true, session: 'stub-oc', dir: '~', agent: 'opencode', mode: 'opencode', label: 'OpenCode', model: null, remoteControl: false }
+    ? { ok: true, session: 'stub-oc', target: 'stub-dir:3', dir: '~', agent: 'opencode', mode: 'opencode', label: 'OpenCode', model: null, remoteControl: false }
     : { ok: true, session: 'stub-session', dir: '~', agent: 'claude', mode: 'normal', label: 'Claude', model: 'opus', remoteControl: true });
   await page.route('**/api/launch', (route) => {
     const body = route.request().postDataJSON();
@@ -655,7 +655,7 @@ try {
   check('its launch: mode opencode, the prompt, no model', sentM.mode === 'opencode' && sentM.prompt === 'Fix the parser'
     && !('model' in sentM), JSON.stringify(sentM));
   check('toast says how to attach, not the Claude app',
-    await waitFor(async () => /tmux attach -t stub-oc/.test(await toastText()), { timeout: 3000 }) && !/Claude app/.test(await toastText()),
+    await waitFor(async () => /tmux attach -t stub-dir:3/.test(await toastText()), { timeout: 3000 }) && !/Claude app/.test(await toastText()),
     JSON.stringify(await toastText()));
   await waitFor(launchEnabled, { timeout: 3000 });
   await dictateAndSend(1500);

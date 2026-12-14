@@ -83,14 +83,18 @@ async function launchUnderService(t, label, props = []) {
   assert.ok(await waitFor(() => fetch(base + '/api/health').then((r) => r.ok, () => false), { timeout: 10000 }),
     'server did not come up');
 
-  const r = await fetch(base + '/api/launch', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ dir: work, name: `${label}-test`, mode: 'normal' }),
-  });
-  const launched = await r.json();
-  assert.equal(r.status, 200, JSON.stringify(launched));
-  return { unit, tmux, launched, displayFile };
+  const launch = async (name) => {
+    const r = await fetch(base + '/api/launch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dir: work, name, mode: 'normal' }),
+    });
+    const launched = await r.json();
+    assert.equal(r.status, 200, JSON.stringify(launched));
+    return launched;
+  };
+  const launched = await launch(`${label}-test`);
+  return { unit, tmux, launched, launch, displayFile };
 }
 
 test('a tmux server the service starts survives `systemctl --user stop`', { skip }, async (t) => {
@@ -108,7 +112,7 @@ test('a tmux server the service starts survives `systemctl --user stop`', { skip
   let alive = true;
   try { process.kill(pid, 0); } catch { alive = false; }
   assert.ok(alive, 'stopping the service killed the tmux server');
-  await tmux('has-session', '-t', '=' + launched.session); // throws if the session died
+  await tmux('list-panes', '-t', '=' + launched.target); // throws if the window died
 });
 
 // Read-only: the test compares against the manager's DISPLAY and never sets it.
@@ -118,9 +122,23 @@ const managerDisplay = skip ? undefined : await execFileP('systemctl', ['--user'
 test('a launched claude gets the session DISPLAY although the service has none', {
   skip: skip || (!managerDisplay && 'no DISPLAY in the systemd user manager'),
 }, async (t) => {
-  const { displayFile } = await launchUnderService(t, 'display',
+  const { tmux, launched, launch, displayFile } = await launchUnderService(t, 'display',
     ['UnsetEnvironment=DISPLAY XAUTHORITY WAYLAND_DISPLAY']);
-  const seen = await waitFor(() => readFile(displayFile, 'utf8').then((s) => s, () => ''), { timeout: 5000 });
+  const seenDisplay = () => waitFor(() => readFile(displayFile, 'utf8').then((s) => s, () => ''), { timeout: 5000 });
+  const seen = await seenDisplay();
   assert.ok(seen, 'the fake claude never ran');
   assert.equal(seen, managerDisplay);
+
+  // The second launch opens a window in the same session, and new-window takes no
+  // client environment: with DISPLAY gone from the session and the server, the
+  // window still gets it.
+  const session = launched.target.split(':')[0];
+  await tmux('set-environment', '-t', '=' + session, '-r', 'DISPLAY');
+  await tmux('set-environment', '-g', '-r', 'DISPLAY');
+  await rm(displayFile);
+  const second = await launch('display-test-window');
+  assert.equal(second.target.split(':')[0], session);
+  const seenInWindow = await seenDisplay();
+  assert.ok(seenInWindow, 'the second fake claude never ran');
+  assert.equal(seenInWindow, managerDisplay);
 });

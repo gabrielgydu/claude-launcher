@@ -1,6 +1,6 @@
 # Claude Launcher
 
-A tiny installable iOS PWA that creates `tmux` + Claude Code or OpenCode sessions on this machine from your phone.
+A tiny installable iOS PWA that starts Claude Code or OpenCode sessions on this machine from your phone, one `tmux` window each, in one `tmux` session per directory.
 
 You pick a directory (favorites, frecency search, or browse), an agent (**Claude** or **OpenCode**), for Claude a model (**Opus** or **Fable**), optionally a name and an initial prompt, then tap **Claude** or **Ultracode**, or **OpenCode**.
 
@@ -25,9 +25,9 @@ https://<machine>.<tailnet>.ts.net/    ──► 127.0.0.1:8838  (node server.mj
                                               ├─ GET  /api/config    favorites + agents + modes + dictation status
                                               ├─ GET  /api/dirs?q=    zoxide (frecency) + fd (filesystem)
                                               ├─ GET  /api/browse     drill-down folder picker
-                                              ├─ GET  /api/sessions   running tmux sessions
+                                              ├─ GET  /api/sessions   running tmux windows, one per agent
                                               ├─ GET  /api/usage      Claude + Codex plan usage
-                                              ├─ POST /api/launch     tmux new-session + claude or opencode
+                                              ├─ POST /api/launch     tmux new-window (or new-session) + claude or opencode
                                               ├─ POST /api/transcribe       dictated audio -> 202 { id }
                                               └─ GET  /api/transcribe/<id>  processing | done + text | error
                                                         │
@@ -35,17 +35,34 @@ https://<machine>.<tailnet>.ts.net/    ──► 127.0.0.1:8838  (node server.mj
                                               ffmpeg -> stt transcribe (Soniox by default)
 ```
 
-`POST /api/launch` runs, for the chosen directory, a Claude mode as:
+`POST /api/launch` opens a new window for the agent in the tmux session of the chosen directory, a Claude mode as:
 
 ```
-tmux new-session -d -s <name> -c <dir> 'claude [mode args] --model <model> --remote-control <name> ["$(cat <promptfile>)"]; exec $SHELL -i'
+tmux new-window -d -t =<dir session>: -c <dir> -e DISPLAY=… 'claude [mode args] --model <model> --remote-control <name> ["$(cat <promptfile>)"]; exec $SHELL -i'
 ```
 
 and an OpenCode mode as:
 
 ```
-tmux new-session -d -s <name> -c <dir> 'opencode [mode args] [--prompt "$(cat <promptfile>)"]; exec $SHELL -i'
+tmux new-window -d -t =<dir session>: -c <dir> -e DISPLAY=… 'opencode [mode args] [--prompt "$(cat <promptfile>)"]; exec $SHELL -i'
 ```
+
+One tmux session per directory, one window per agent:
+
+- **The directory's session** is the one that starts in it (its `session_path`, so where its panes went later does not count).
+
+  Two such sessions: the one named as `tmux-sessionizer` names the directory wins, else the one used last.
+- **No session starts there yet:** `tmux new-session -d -s <dir session> -c <dir> '…'` makes one.
+
+  Its name is `tmux-sessionizer`'s, the directory's basename with `.` turned into `_`, so the sessionizer and the launcher find the same session.
+
+  When another directory has that name already (`~/lumino` beside `~/notes/lumino`), it gets `-2`, `-3`, and so on.
+- **`-d`:** a launch never moves a terminal that is looking at that session.
+- **The window's name** is left to tmux's `automatic-rename`.
+
+  With `automatic-rename-format` pointed at `#{pane_title}` in `~/.tmux.conf`, a window shows the title Claude gives the conversation.
+- **`-e DISPLAY=…`:** `new-window` takes no environment from the client, so the display goes in by hand (see [Manage](#manage)).
+- Launches run one at a time from picking the name to tagging the window, so two at once never take the same name or make the same session twice.
 
 The agent is the pane's own command rather than keystrokes typed into a shell, so it can't race a shell still sourcing its rc; `exec $SHELL -i` leaves a normal shell in the pane when the agent exits.
 
@@ -53,11 +70,16 @@ Under systemd the `tmux` call is wrapped in `systemd-run --user --scope` (see [M
 
 - **Model** selector adds `--model <opus|fable>` (defaults to the first entry in `models`).
 - **Ultracode** button adds `--settings {"ultracode":true}` (xhigh + dynamic workflow orchestration).
-- `--remote-control <name>` names the session so it shows up in the Claude app.
+- `--remote-control <name>` names the agent so it shows up in the Claude app.
 
   The name is the one you typed, else one made from the prompt, else the directory's (see [Session names](#session-names)).
 - The initial prompt is written to a temp file and read with `$(cat …)`, so the typed command stays one line and is safe with any quotes/newlines.
-- Each session gets the tmux option `@claude-launcher-agent` (`claude` or `opencode`), which the sessions list shows next to the directory.
+- Each window gets two tmux options: `@claude-launcher-name`, the launch's name, and `@claude-launcher-agent` (`claude` or `opencode`).
+
+  The sessions list shows a window by its launch name (else the window's own name) and its agent next to the directory.
+
+  Windows launched before windows existed have the agent on their session; a window option falls back to its session's, so both read the same.
+- The answer carries `session`, the launch's name, and `target`, the window as `<dir session>:<index>`.
 
 ## OpenCode
 
@@ -79,7 +101,7 @@ On a screen narrower than 375 px the sessions button shows only the count, so th
 
   Its interactive TUI has no `--model` flag (opencode 2.3 refuses it), so the launcher can't choose one.
 - **Prompt:** `--prompt` submits the initial prompt as soon as the TUI is up, like Claude's.
-- **Reaching it:** opencode has nothing like Remote Control, so attach to the session with `tmux attach -t <name>` (over SSH from the phone, or at the PC).
+- **Reaching it:** opencode has nothing like Remote Control, so attach to its window with `tmux attach -t <dir session>:<index>`, as the toast gives it (over SSH from the phone, or at the PC).
 
   The session itself lives in opencode's background service, like every opencode session on this machine.
 - **Binary:** opencode's installer puts it in `~/.opencode/bin` and adds that to the shell rc only, so the service's `PATH` (and a tmux server the launcher started) lacks it.
@@ -98,7 +120,9 @@ A typed name with nothing left after that counts as none.
 
 Leave it empty and give a prompt, and the server asks Haiku for a name for the task, such as `fix-parser-bug`, before it creates the session.
 
-The tmux session and the Remote Control name are the same name.
+The name is the Remote Control name and the window's `@claude-launcher-name`; the tmux session is the directory's (see [How it works](#how-it-works)).
+
+No two live windows get the same name: a second `fix-parser-bug` becomes `fix-parser-bug-2`.
 
 Without a prompt, or when naming fails, the session takes the directory's name, as before.
 
@@ -402,7 +426,7 @@ A tmux server started before this change may still sit in the service's cgroup.
 
 Check with `systemctl --user status claude-launcher`: the `CGroup:` tree must list only `node … server.mjs`.
 
-Each launch also copies `DISPLAY`, `XAUTHORITY` and `WAYLAND_DISPLAY` from the systemd user manager (`systemctl --user show-environment`) into the new session, so Claude Code can open links in the browser.
+Each launch also copies `DISPLAY`, `XAUTHORITY` and `WAYLAND_DISPLAY` from the systemd user manager (`systemctl --user show-environment`) into the new session or window (`new-window -e`), so Claude Code can open links in the browser.
 
 The service starts a few seconds before X, so it never has these itself, and tmux would leave them out of a session whose client lacks them.
 
@@ -462,7 +486,7 @@ node --test test/usage.test.mjs        # the usage line's endpoint, with stand-i
 
 `launch.test.mjs` runs `server.mjs` with its own `HOME`, `PATH` and tmux socket dir, and fake `claude` and `opencode` binaries that record their arguments.
 
-It checks each agent's command line (model, Remote Control and the prompt for Claude; only `--prompt` for OpenCode, even when a model is sent), the prompt arriving as one verbatim argument, `/api/config`'s agents, the agent tag in the sessions list, opencode found in `~/.opencode/bin` when it is not on `PATH`, a missing agent and an unknown mode refused, and no mode starting the first one.
+It checks each agent's command line (model, Remote Control and the prompt for Claude; only `--prompt` for OpenCode, even when a model is sent), the prompt arriving as one verbatim argument, `/api/config`'s agents, the sessions list with one entry per window and its agent tag, launches in one directory opening a window each in its session, another directory getting a session of its own under the sessionizer's name, a session of the same name started elsewhere left alone, no launch name given twice, opencode found in `~/.opencode/bin` when it is not on `PATH`, a missing agent and an unknown mode refused, and no mode starting the first one.
 
 Its fake `claude` is also the session namer: started with `-p` it records its arguments and stdin and answers as told (a name, an error answer, garbage, a failure or a hang).
 
@@ -480,7 +504,7 @@ It never talks to your tmux server, and it skips itself without `tmux`.
 
 `systemd-scope.test.mjs` runs `server.mjs` as a throwaway transient user service with its own tmux socket dir (`TMUX_TMPDIR`) and a fake `claude` on `PATH`, launches one session, stops the service and checks the tmux server survived.
 
-A second test runs the unit without `DISPLAY` and checks that the fake `claude` still starts with the manager's `DISPLAY`; it skips itself when the manager has none.
+A second test runs the unit without `DISPLAY` and checks that the fake `claude` still starts with the manager's `DISPLAY`, first in a new session and then in a new window of it with `DISPLAY` removed from the session and the server; it skips itself when the manager has none.
 
 It never talks to your tmux server, and it skips itself without a systemd user manager or `tmux`.
 

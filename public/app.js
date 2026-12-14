@@ -422,7 +422,7 @@ async function launch(mode) {
     const modelTag = r.model ? ` · ${esc(r.model)}` : '';
     // A server from before agents sends no remoteControl, and always used it.
     const reach = r.remoteControl === false
-      ? `Attach with <code>tmux attach -t ${esc(r.session)}</code>.`
+      ? `Attach with <code>tmux attach -t ${esc(r.target || r.session)}</code>.`
       : 'Open the Claude app → it appears under remote sessions.';
     toast(`Started <code>${esc(r.session)}</code> · ${esc(r.label)}${modelTag} in <code>${esc(r.dir)}</code>.<br>${reach}`, 'ok');
     $('prompt').value = '';

@@ -1,7 +1,7 @@
 // Claude Launcher — tiny zero-dependency server that creates tmux+claude sessions
 // on this machine, driven by an installable iOS PWA. See README.md.
 import http from 'node:http';
-import { readFile, stat, readdir, writeFile, unlink, mkdtemp, rm, access } from 'node:fs/promises';
+import { readFile, stat, readdir, writeFile, unlink, mkdtemp, rm, access, realpath } from 'node:fs/promises';
 import { readFileSync, existsSync, realpathSync, createWriteStream, rmSync, constants as fsConstants } from 'node:fs';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -144,22 +144,119 @@ async function displayEnv() {
 async function tmuxNewSession(args) {
   const opts = { ...TMUX_OPTS, env: { ...process.env, ...(await displayEnv()) } };
   if (await useScope()) {
-    await execFileP('systemd-run', ['--user', '--scope', '--quiet', '--collect', '--', 'tmux', 'new-session', ...args], opts);
-  } else {
-    await execFileP('tmux', ['new-session', ...args], opts);
+    return (await execFileP('systemd-run', ['--user', '--scope', '--quiet', '--collect', '--', 'tmux', 'new-session', ...args], opts)).stdout;
   }
+  return (await execFileP('tmux', ['new-session', ...args], opts)).stdout;
 }
-// A tmux user option on each session launched from here, naming its agent.
+
+// One tmux session per directory, the way ~/.local/bin/tmux-sessionizer makes them,
+// and one window per launch in it. The launch's name (typed, from the prompt or the
+// directory's) is the agent's Remote Control name and is kept on the window; the
+// window's own name is left to tmux's automatic-rename, which the user's tmux.conf
+// points at the pane title (Claude's title for the conversation).
+// The name tmux-sessionizer gives a directory's session: tmux refuses '.' and ':'.
+function dirSessionName(dir) {
+  return path.basename(dir).replace(/[.:]/g, '_') || 'root';
+}
+async function realOrResolved(p) {
+  try { return await realpath(p); } catch { return path.resolve(p); }
+}
+// The session that starts in `dir` (its session_path, not where its panes are now):
+// the one named as the sessionizer names it, else the one used last. null for none,
+// and when no tmux server runs.
+async function sessionForDir(dir) {
+  let stdout;
+  try {
+    ({ stdout } = await execFileP('tmux', ['list-sessions', '-F', '#{session_name}\t#{session_activity}\t#{session_path}'], TMUX_OPTS));
+  } catch { return null; }
+  const want = await realOrResolved(dir);
+  const hits = [];
+  for (const line of stdout.split('\n').filter(Boolean)) {
+    const [name, activity, ...rest] = line.split('\t');
+    const p = rest.join('\t');
+    if (p && (await realOrResolved(p)) === want) hits.push({ name, activity: Number(activity) || 0 });
+  }
+  if (!hits.length) return null;
+  const own = hits.find((h) => h.name === dirSessionName(dir));
+  return (own || hits.sort((a, b) => b.activity - a.activity)[0]).name;
+}
+// A new window for the agent in the directory's session, or a new session for the
+// directory when it has none. -d: a launch never moves a client that is looking at
+// that session. Returns the window's session, index and id.
+async function openWindow(dir, paneCmd) {
+  const fmt = '#{session_name}\t#{window_index}\t#{window_id}';
+  const parse = (out) => {
+    const [session, index, id] = out.trim().split('\t');
+    return { session, index: Number(index), id };
+  };
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const session = await sessionForDir(dir);
+    if (session) {
+      // new-window takes no client environment, so the display goes in with -e.
+      const env = Object.entries(await displayEnv()).flatMap(([k, v]) => ['-e', `${k}=${v}`]);
+      try {
+        const { stdout } = await execFileP('tmux',
+          ['new-window', '-d', '-P', '-F', fmt, '-t', `=${session}:`, '-c', dir, ...env, paneCmd], TMUX_OPTS);
+        return parse(stdout);
+      } catch (e) {
+        if (await tmuxHasSession(session)) throw httpErr(500, 'failed to open a tmux window: ' + e.message);
+        continue; // the session closed in between: look again
+      }
+    }
+    const name = await uniqueSessionName(dirSessionName(dir));
+    try {
+      return parse(await tmuxNewSession(['-d', '-P', '-F', fmt, '-s', name, '-c', dir, paneCmd]));
+    } catch (e) {
+      if (await tmuxHasSession(name)) continue; // made by someone else in between
+      throw httpErr(500, 'failed to create tmux session: ' + e.message);
+    }
+  }
+  throw httpErr(500, 'could not find or make a tmux session for ' + tildify(dir));
+}
+// tmux user options on each window launched from here: its agent, and its launch name.
+// Windows launched before windows existed have the agent on their session; a window
+// option falls back to its session's, so both read the same.
 const AGENT_OPTION = '@claude-launcher-agent';
+const NAME_OPTION = '@claude-launcher-name';
+// A launch name no live window has, so two agents never share a Remote Control name.
+async function uniqueLaunchName(base) {
+  let taken = new Set();
+  try {
+    const { stdout } = await execFileP('tmux', ['list-windows', '-a', '-F', `#{${NAME_OPTION}}`], TMUX_OPTS);
+    taken = new Set(stdout.split('\n').filter(Boolean));
+  } catch { /* no tmux server: nothing is taken */ }
+  if (!taken.has(base)) return base;
+  for (let i = 2; i < 1000; i++) if (!taken.has(`${base}-${i}`)) return `${base}-${i}`;
+  return `${base}-${Date.now()}`;
+}
+// Launches run one at a time from picking the name to tagging the window, so two
+// at once never take the same name or make the same directory's session twice.
+let launchQueue = Promise.resolve();
+function oneAtATime(fn) {
+  const run = launchQueue.then(fn, fn);
+  launchQueue = run.catch(() => {});
+  return run;
+}
+// One entry per window: its launch name (else the window's name), where it is, and
+// the agent it was launched with (null for windows not started here).
 async function listSessions() {
   try {
-    // The agent a session was launched with (empty for sessions not started here).
-    // Not pane_current_command: that names the `$SHELL -c` wrapper while the agent runs.
-    const fmt = `#{session_name}\t#{session_created}\t#{pane_current_path}\t#{session_attached}\t#{${AGENT_OPTION}}`;
-    const { stdout } = await execFileP('tmux', ['list-sessions', '-F', fmt], { timeout: 2000 });
+    // Not pane_current_command for the agent: that names the `$SHELL -c` wrapper while
+    // the agent runs. The window's name goes last: a title may hold any character.
+    const fmt = ['#{session_name}', '#{window_index}', '#{session_created}', '#{session_attached}', '#{window_active}',
+      `#{${AGENT_OPTION}}`, `#{${NAME_OPTION}}`, '#{pane_current_path}', '#{window_name}'].join('\t');
+    const { stdout } = await execFileP('tmux', ['list-windows', '-a', '-F', fmt], { timeout: 2000 });
     return stdout.split('\n').filter(Boolean).map((line) => {
-      const [name, created, cwd, attached, agent] = line.split('\t');
-      return { name, created: Number(created) * 1000, cwd: tildify(cwd || ''), attached: attached !== '0', agent: agent || null };
+      const [session, index, created, attached, active, agent, name, cwd, ...title] = line.split('\t');
+      return {
+        name: name || title.join('\t'),
+        session,
+        target: `${session}:${index}`,
+        created: Number(created) * 1000,
+        cwd: tildify(cwd || ''),
+        attached: attached !== '0' && active === '1',
+        agent: agent || null,
+      };
     });
   } catch { return []; }
 }
@@ -486,39 +583,32 @@ async function launch({ dir, name, prompt, mode, model }) {
     // interactive shell with send-keys. tmux execs this via `sh -c`, so there's no race
     // against a shell still sourcing its rc — that race silently swallowed the
     // keystrokes (Enter included) and claude never started. `exec $SHELL` leaves a
-    // normal interactive shell in the pane once the agent exits. The command + session
-    // name are built inside the retry loop because --remote-control needs the
-    // (possibly bumped) session name.
+    // normal interactive shell in the pane once the agent exits.
     const shell = process.env.SHELL || '/bin/sh';
-    let session = await uniqueSessionName(base);
-    let agentCmd = '';
-    let created = false;
-    for (let attempt = 0; attempt < 5 && !created; attempt++) {
+    const { launchName, agentCmd, win } = await oneAtATime(async () => {
+      const launchName = await uniqueLaunchName(base);
       const parts = [shWord(bin), ...(modeDef.args || []).map(shQuote)];
       if (modelDef) parts.push('--model', shQuote(modelDef.arg));
-      if (remoteControl) parts.push('--remote-control', shQuote(session));
+      if (remoteControl) parts.push('--remote-control', shQuote(launchName));
       if (promptFile) parts.push(...agent.prompt(`"$(cat ${shQuote(promptFile)})"`));
-      agentCmd = parts.join(' ');
-      const paneCmd = `${agentCmd}; exec ${shQuote(shell)} -i`;
-      try {
-        await tmuxNewSession(['-d', '-s', session, '-c', dir, paneCmd]);
-        created = true;
-      } catch (e) {
-        if (await tmuxHasSession(session)) { session = await uniqueSessionName(`${base}-${attempt + 2}`); continue; }
-        throw httpErr(500, 'failed to create tmux session: ' + e.message);
+      const agentCmd = parts.join(' ');
+      const win = await openWindow(dir, `${agentCmd}; exec ${shQuote(shell)} -i`);
+      // For the sessions list and the next launch's name; a window without them still works.
+      for (const [option, value] of [[NAME_OPTION, launchName], [AGENT_OPTION, agentId(modeDef)]]) {
+        await execFileP('tmux', ['set-option', '-w', '-t', win.id, option, value], TMUX_OPTS)
+          .catch((e) => console.error(`[tmux] cannot tag ${win.session}:${win.index} with ${option}: ${e.message}`));
       }
-    }
-    if (!created) throw httpErr(500, 'could not allocate a free session name');
-    // Only for the sessions list; a session without it still works. set-option takes
-    // a pane target, where an exact session match needs the trailing colon.
-    await execFileP('tmux', ['set-option', '-t', `=${session}:`, AGENT_OPTION, agentId(modeDef)], TMUX_OPTS)
-      .catch((e) => console.error(`[tmux] cannot tag ${session} with its agent: ${e.message}`));
+      return { launchName, agentCmd, win };
+    });
 
     // Success: hand the temp file off to a delayed cleanup and stop owning it here.
     if (promptFile) { const pf = promptFile; promptFile = null; setTimeout(() => { unlink(pf).catch(() => {}); }, 60000); }
     return {
       ok: true,
-      session,
+      // The launch's name, as Remote Control shows it (the key keeps its old name).
+      session: launchName,
+      // Where it runs: the directory's tmux session and the window's index in it.
+      target: `${win.session}:${win.index}`,
       dir: tildify(dir),
       agent: agentId(modeDef),
       mode: modeDef.id,
